@@ -4,7 +4,7 @@
 
 Wordbound is an Atlassian Forge app for Jira and Jira Service Management. It keeps a ledger of what your company signed, watches the linked work for drift with a deterministic engine, and routes every corrective action through human approval. Every decision lands in a hash-chained audit receipt.
 
-Install: [INSTALL_LINK] | App ID: [APP_ID] | Demo video: [YOUTUBE_URL]
+Install: https://developer.atlassian.com/console/install/6ab85cf3-7ade-47d4-ab18-80817e927868?signature=AYABePXaytCj8iotXnQcLAGsXx0AAAADAAdhd3Mta21zAEthcm46YXdzOmttczp1cy13ZXN0LTI6NzA5NTg3ODM1MjQzOmtleS83MDVlZDY3MC1mNTdjLTQxYjUtOWY5Yi1lM2YyZGNjMTQ2ZTcAuAECAQB4CxqLTo9l4lqXuFjNim1xJM%2Bp%2F3TVP9xHS2BrU5DRRucBbQzG9DF%2F3Ya3AX7mdMYLAQAAAH4wfAYJKoZIhvcNAQcGoG8wbQIBADBoBgkqhkiG9w0BBwEwHgYJYIZIAWUDBAEuMBEEDNidTCPqmDly%2FKf8QQIBEIA7A8HYzGWNo91AIL%2B6yNKQDmEn39e%2FM2L0OBOLfvjBq3eAK0RErNtusGMy%2BtkGfcOEavQ8yK2M8zw%2BU%2FcAB2F3cy1rbXMAS2Fybjphd3M6a21zOmV1LXdlc3QtMTo3MDk1ODc4MzUyNDM6a2V5LzQ2MzBjZTZiLTAwYzMtNGRlMi04NzdiLTYyN2UyMDYwZTVjYwC4AQICAHi9bVMAkme4qVQX1fQHo6ePw3H40A7cGfz7yrmSfBWMXgGHaswS6aFuT9yX9AL%2BbFxjAAAAfjB8BgkqhkiG9w0BBwagbzBtAgEAMGgGCSqGSIb3DQEHATAeBglghkgBZQMEAS4wEQQMJAJ%2FBH9UhwCGPf6bAgEQgDue9VNCLKZz0pMVSaGyMy4LCyejgbcY8tufPNSrm%2B0lAN6yIYImWrKMLePvJ60g1ykAiuywHwoFx4ZYFgAHYXdzLWttcwBLYXJuOmF3czprbXM6dXMtZWFzdC0xOjcwOTU4NzgzNTI0MzprZXkvNmMxMjBiYTAtNGNkNS00OTg1LWI4MmUtNDBhMDQ5NTJjYzU3ALgBAgIAeDYASx0XCjkny4iLV6vz%2BKtEGSGT6kdt0QRpkn6D%2FlVEAaCjmsJo3lc7rjMQXiwwTL4AAAB%2BMHwGCSqGSIb3DQEHBqBvMG0CAQAwaAYJKoZIhvcNAQcBMB4GCWCGSAFlAwQBLjARBAyN5vgskpvQtGs8SrQCARCAO6GtNKRUo5MMuNGcSc720pbh0%2Bj1ANeb7w2e8XOIZ74vzscOI%2BXH%2F2xwYtCqblvLPmbCp96Mw9vc8E8UAgAAAAAMAAAQAAAAAAAAAAAAAAAAAJDb4gMC%2BE%2BYxzsl7joPNBv%2F%2F%2F%2F%2FAAAAAQAAAAAAAAAAAAAAAQAAADLDFC2H49wCix4G4Qzuyf1KUY%2BprmKy6uQhcAun2CpBsRwaaHDnidrGF6Hv09ESQ6K%2FFQaxHuPOZjWCk%2FqGE9XEGtY%3D&product=jira | App ID: ari:cloud:ecosystem::app/6ab85cf3-7ade-47d4-ab18-80817e927868 | Demo video: [YOUTUBE_URL]
 
 ## The problem
 
@@ -24,7 +24,7 @@ Most tools track what someone said in a meeting or a reply. Wordbound starts fro
 | `DATE_AT_RISK` | the date is close and the linked work is stalled or blocked |
 | `SCOPE_MISSING` | a promised deliverable has no linked work |
 | `OWNER_MISSING` | the owner is missing or deactivated |
-| `SLA_FORECAST_BREACH` | a linked JSM request's remaining SLA time drops below the warning threshold |
+| `SLA_FORECAST_BREACH` | an SLA breach forecast rule, shown on the labelled demo dataset: a linked JSM request's remaining SLA time drops below the warning threshold |
 | `NOTICE_WINDOW` | a renewal notice window is open with no decision recorded |
 | `STATUS_CONTRADICTION` | linked work was cancelled while the promise is still active |
 | `UNVERIFIED_SOURCE` | the commitment has no clause reference for its signed source |
@@ -70,7 +70,11 @@ Approval works on any site. When the seeded target project can't take writes, Wo
 
 **Teamwork Graph connector.** Obligations are ingested as Teamwork Graph documents so Rovo Search and Chat find them next to the work that delivers them. Ingest carries metadata only: title, account, kind, clause reference, promised term, status and linked work. Clause excerpts and source links stay in Forge storage, and a test fails if either one reaches the ingest payload. Restricted commitments are excluded from ingest.
 
-**Marketplace.** Wordbound is submitted for Atlassian Marketplace listing as a free app.
+**Marketplace.** Wordbound is packaged as a separate free Marketplace build, the second app "Wordbound for Jira", registered and deployed to production.
+
+## Live evidence
+
+On a live Jira Cloud site, loading the labelled demo dataset produced 9 commitments and 8 drift findings. Approving the generated proposal created Jira task CLSD-6 with receipt #3. Verify hash chain reported "Chain verified: 3 receipts".
 
 ## Tech
 
@@ -98,4 +102,4 @@ npm install
 npm test
 ```
 
-[TEST_COUNT] tests on Node's built-in test runner cover every drift rule, the approval state machine, receipt-chain tamper detection, group visibility, import validation, the connector metadata guard, Jira mapping, licensing, and approvals on a fresh site with no `DEMO` project. Jira, JSM, Rovo and the Teamwork Graph are replaced in tests by an in-process fake (`test/fake-forge.js`) that returns realistic failures such as 404 on missing issues and projects with only sub-task issue types.
+136 tests on Node's built-in test runner cover every drift rule, the approval state machine, receipt-chain tamper detection, group visibility, import validation, the connector metadata guard, Jira mapping, licensing, and approvals on a fresh site with no `DEMO` project. Jira, JSM, Rovo and the Teamwork Graph are replaced in tests by an in-process fake (`test/fake-forge.js`) that returns realistic failures such as 404 on missing issues and projects with only sub-task issue types.

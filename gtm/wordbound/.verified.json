@@ -1,0 +1,146 @@
+{
+ "6aad8096e75e2bad": {
+  "ok": true,
+  "why": "quote found",
+  "url": "https://x.com/kevinokeefe/status/2111682706606342372",
+  "file": "DEMAND.md",
+  "line": 6,
+  "at": "2026-12-21"
+ },
+ "985826feadbc64b7": {
+  "ok": true,
+  "why": "quote found",
+  "url": "https://x.com/LeoYe_AI/status/2127356982944579652",
+  "file": "DEMAND.md",
+  "line": 13,
+  "at": "2026-12-21"
+ },
+ "20b22ddbb857f857": {
+  "ok": true,
+  "why": "quote found",
+  "url": "https://x.com/UpHonestReal/status/2101282867078730027",
+  "file": "DEMAND.md",
+  "line": 20,
+  "at": "2026-12-21"
+ },
+ "fa93e0ee19d406b3": {
+  "ok": true,
+  "why": "quote found",
+  "url": "https://news.ycombinator.com/item?id=50375420",
+  "file": "DEMAND.md",
+  "line": 27,
+  "at": "2026-12-21"
+ },
+ "0ed5c902d2713a7f": {
+  "ok": true,
+  "why": "quote found",
+  "url": "https://news.ycombinator.com/item?id=46767265",
+  "file": "DEMAND.md",
+  "line": 34,
+  "at": "2026-12-21"
+ },
+ "9bb71527f5748767": {
+  "ok": true,
+  "why": "quote found",
+  "url": "https://www.revenuebestpractices.com/p/sales-overpromised-customer-success",
+  "file": "DEMAND.md",
+  "line": 41,
+  "at": "2026-12-21"
+ },
+ "fd48f8c8b63ebee0": {
+  "ok": true,
+  "why": "quote found",
+  "url": "http://resources.rework.com/libraries/sales-cs-alignment/preventing-sales-overpromised",
+  "file": "DEMAND.md",
+  "line": 48,
+  "at": "2026-12-21"
+ },
+ "ed44d740101c4818": {
+  "ok": true,
+  "why": "quote found",
+  "url": "https://contracko.com/blog/sla-management-software",
+  "file": "DEMAND.md",
+  "line": 55,
+  "at": "2026-12-21"
+ },
+ "5d738718a3e70a5c": {
+  "ok": true,
+  "why": "quote found",
+  "url": "https://help.sap.com/docs/spend-management-agents/contracts-assistant/procurement-contract-compliance-monitoring-agent-lt?locale=en-US&state=PRODUCTION&version=Cloud",
+  "file": "DEMAND.md",
+  "line": 62,
+  "at": "2026-12-21"
+ },
+ "ddcbc0d725a38316": {
+  "ok": true,
+  "why": "quote found",
+  "url": "https://arxiv.org/abs/2611.04182",
+  "file": "DEMAND.md",
+  "line": 69,
+  "at": "2026-12-21"
+ },
+ "28adf26eabdb49f2": {
+  "ok": true,
+  "why": "reachable",
+  "url": "https://www.oneteem.com/blog/teem360-16/teem360-19-aec-trust-rovo-mcp-for-external-ai-and-forge-agent-skills-41",
+  "file": "EDGE.md",
+  "line": 8,
+  "at": "2026-12-21"
+ },
+ "a898143a274c990a": {
+  "ok": true,
+  "why": "reachable",
+  "url": "https://www.atlassian.com/blog/context/building-teamwork-graph-connectors-forge",
+  "file": "EDGE.md",
+  "line": 15,
+  "at": "2026-12-21"
+ },
+ "8fd33034da20a223": {
+  "ok": true,
+  "why": "reachable",
+  "url": "https://developer.atlassian.com/platform/forge/manifest-reference/modules/rovo-index",
+  "file": "EDGE.md",
+  "line": 22,
+  "at": "2026-12-21"
+ },
+ "006c6df2b11fd5ba": {
+  "ok": true,
+  "why": "reachable",
+  "url": "https://developer.atlassian.com/platform/forge/changelog?x=1130",
+  "file": "EDGE.md",
+  "line": 29,
+  "at": "2026-12-21"
+ },
+ "7991369d09c6f58d": {
+  "ok": true,
+  "why": "reachable",
+  "url": "https://developer.atlassian.com/platform/teamwork-graph/changelog",
+  "file": "EDGE.md",
+  "line": 50,
+  "at": "2026-12-21"
+ },
+ "e3448c25f282fc08": {
+  "ok": true,
+  "why": "reachable",
+  "url": "https://arxiv.org/abs/2611.04182",
+  "file": "EDGE.md",
+  "line": 57,
+  "at": "2026-12-21"
+ },
+ "e752f1597c74109a": {
+  "ok": true,
+  "why": "reachable",
+  "url": "https://arxiv.org/abs/2606.02971",
+  "file": "EDGE.md",
+  "line": 64,
+  "at": "2026-12-21"
+ },
+ "b4b93116aaa50306": {
+  "ok": true,
+  "why": "reachable",
+  "url": "https://www.atlassian.com/blog/company-news/shareholder-letter-q1fy27",
+  "file": "USERS.md",
+  "line": 20,
+  "at": "2026-12-21"
+ }
+}
