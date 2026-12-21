@@ -1,0 +1,18 @@
+{
+  "dependencies": {
+    "@forge/api": "^8.0.0",
+    "@forge/kvs": "^1.0.0",
+    "@forge/react": "^11.0.0",
+    "@forge/resolver": "^1.0.0",
+    "@forge/bridge": "^4.0.0",
+    "@forge/teamwork-graph": "5.5.0"
+  },
+  "description": "Wordbound: signed customer-obligation graph for Jira/JSM (Codegeist 2026)",
+  "name": "wordbound",
+  "private": true,
+  "scripts": {
+    "test": "node --test --experimental-test-module-mocks test/drift.test.js test/core.test.js test/contract.test.js test/visibility.test.js test/state-machine.test.js test/judge-path.test.js test/demo-project.test.js test/licensing.test.js test/demo-fallback.test.js"
+  },
+  "type": "module",
+  "version": "0.1.0"
+}

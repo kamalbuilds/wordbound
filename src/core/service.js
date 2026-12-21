@@ -1,0 +1,526 @@
+// Wordbound domain service: commitments, drift scan persistence, proposals,
+// human approval with single-use token, SHA-256 hash-chained audit receipts,
+// seed/import, connector ingest preparation. Storage and Jira execution are
+// injected, so the whole flow is unit-testable without an Atlassian account.
+//
+// kv interface: { get(key), set(key, value), delete(key), queryPrefix(prefix),
+//   claim(key, value) -> true if created, false if the key already existed (atomic) }
+// jiraExecutor(payload, commitment, approver, { idempotencyKey, resume }) -> { resultRef, note? }
+//   (index.js supplies the real REST executor; default is internal-only.
+//   With resume, the executor must look for its own earlier apply first.
+//   An error with .retryable = true means nothing was written: the proposal
+//   goes back to pending with no receipt.)
+import { evaluateCommitments } from '../drift/engine.js';
+import { hashObject, randomToken, sha256 } from './hash.js';
+import { isVisible, normalizeCommitment, parseImport } from './validate.js';
+import { buildSeed } from './seed.js';
+import { buildGraphObjects } from './graph.js';
+
+export function createMemoryKv() {
+  const map = new Map();
+  return {
+    async get(key) { return map.has(key) ? structuredClone(map.get(key)) : undefined; },
+    async set(key, value) { map.set(key, structuredClone(value)); },
+    async delete(key) { map.delete(key); },
+    async claim(key, value) {
+      if (map.has(key)) return false;
+      map.set(key, structuredClone(value));
+      return true;
+    },
+    async queryPrefix(prefix) {
+      return [...map.entries()].filter(([k]) => k.startsWith(prefix))
+        .map(([key, value]) => ({ key, value: structuredClone(value) }));
+    },
+    _map: map,
+  };
+}
+
+const GENESIS = 'wordbound-genesis';
+// A decision claim older than this belongs to a run that died (Forge UI
+// resolvers time out at 25s), so its own approver may resume it.
+const DECISION_LEASE_MS = 2 * 60 * 1000;
+const DECISION_STATE = {
+  'proposal-rejected': 'rejected', 'proposal-approved-executed': 'executed',
+  'proposal-approved-failed': 'failed', 'proposal-expired': 'expired',
+};
+let fallbackSeq = 0;
+
+export function healthFor(commitment, driftForCommitment, { workFetchError = false } = {}) {
+  if (commitment.status === 'fulfilled') return 'fulfilled';
+  if (commitment.status !== 'active') return commitment.status;
+  const rules = new Set(driftForCommitment.map((d) => d.rule));
+  if (rules.has('DATE_BREACHED') || rules.has('SLA_FORECAST_BREACH')) return 'breached';
+  if (driftForCommitment.some((d) => d.severity !== 'low')) return 'at_risk';
+  if (rules.has('UNVERIFIED_SOURCE') || workFetchError) return 'unknown';
+  return 'kept';
+}
+
+export function createService({ kv, now = () => new Date(), idGen, jiraExecutor } = {}) {
+  if (!kv) throw new Error('createService requires a kv store');
+  const nextId = idGen || ((prefix) => `${prefix}_${now().getTime().toString(36)}${(++fallbackSeq).toString(36)}`);
+  const execute = jiraExecutor || (async (payload) => ({
+    resultRef: `wordbound:internal:${payload.commitmentId}`,
+    note: 'Recorded in Wordbound only (no Jira executor configured).',
+  }));
+
+  async function allCommitments() {
+    const rows = await kv.queryPrefix('commitment:');
+    return rows.map((r) => r.value).sort((a, b) => a.id.localeCompare(b.id));
+  }
+  async function getRaw(id) { return kv.get(`commitment:${id}`); }
+
+  // The receipt key is claimed create-if-absent, so a concurrent append or
+  // a stale meta:receipts (its write failed) moves on to the next seq
+  // instead of overwriting a receipt. meta is only the starting hint.
+  async function appendReceipt(fields) {
+    let { seq, lastHash } = (await kv.get('meta:receipts')) || { seq: 0, lastHash: GENESIS };
+    for (;;) {
+      const receipt = { seq: seq + 1, prevHash: lastHash, at: now().toISOString(), ...fields };
+      receipt.hash = hashObject(receipt);
+      const key = `receipt:${String(receipt.seq).padStart(8, '0')}`;
+      if (await kv.claim(key, receipt)) {
+        await kv.set('meta:receipts', { seq: receipt.seq, lastHash: receipt.hash });
+        return receipt;
+      }
+      ({ seq, hash: lastHash } = await kv.get(key));
+    }
+  }
+
+  const isExpired = (p) => p.state === 'pending' && new Date(p.expiresAt) < now();
+  // Expiry is a decision like any other: one atomic claim, one receipt.
+  async function expireProposal(proposal, c, by) {
+    if (!(await kv.claim(`decision:${proposal.id}`, { decision: 'expire', by, at: now().toISOString() }))) return false;
+    proposal.state = 'expired';
+    await kv.set(`proposal:${proposal.id}`, proposal);
+    await appendReceipt({ action: 'proposal-expired', commitmentId: c.id, accountId: c.accountId,
+      proposalId: proposal.id, actor: 'system', detail: '72h expiry' });
+    return true;
+  }
+
+  async function decisionReceipt(proposalId) {
+    return (await kv.queryPrefix('receipt:')).map((r) => r.value)
+      .find((r) => r.proposalId === proposalId && DECISION_STATE[r.action]);
+  }
+
+  const service = {
+    async listCommitments(viewer) {
+      return (await allCommitments()).filter((c) => isVisible(c, viewer));
+    },
+
+    async getCommitment(id, viewer) {
+      const c = await getRaw(id);
+      if (!c || !isVisible(c, viewer)) return null; // no existence leak
+      const drift = (await kv.queryPrefix('drift:')).map((r) => r.value)
+        .filter((d) => d.commitmentId === id);
+      const proposals = (await service.listProposals(viewer)).filter((p) => p.commitmentId === id);
+      const receipts = (await service.listReceipts(viewer)).filter((r) => r.commitmentId === id);
+      return { commitment: c, drift, proposals, receipts };
+    },
+
+    async createCommitment(input, viewer) {
+      const { value, errors } = normalizeCommitment(input, {
+        id: input?.id || nextId('c'), now: now(), createdBy: viewer?.accountId || null,
+      });
+      if (errors) return { ok: false, errors };
+      if (await getRaw(value.id)) return { ok: false, errors: [`commitment ${value.id} already exists`] };
+      await kv.set(`commitment:${value.id}`, value);
+      await appendReceipt({ action: 'commitment-created', commitmentId: value.id,
+        accountId: value.accountId, actor: viewer?.accountId || 'system',
+        detail: value.source.ref ? `source ${value.source.type} ${value.source.ref}` : 'source unverified' });
+      return { ok: true, commitment: value };
+    },
+
+    async linkCommitment(id, issueKey, viewer) {
+      const c = await getRaw(id);
+      if (!c || !isVisible(c, viewer)) return { ok: false, errors: ['not found or no access'] };
+      const key = String(issueKey || '').trim().toUpperCase();
+      if (!/^[A-Z][A-Z0-9_]*-\d+$/.test(key)) return { ok: false, errors: [`invalid issue key: ${issueKey}`] };
+      if (!c.linkedWorkKeys.includes(key)) {
+        c.linkedWorkKeys.push(key);
+        c.version = (c.version || 1) + 1;
+        c.updatedAt = now().toISOString();
+        await kv.set(`commitment:${id}`, c);
+      }
+      return { ok: true, commitment: c };
+    },
+
+    async importCommitments(text, viewer, { dryRun = false, serverIds = false } = {}) {
+      const { rows, error } = parseImport(text);
+      if (error) return { ok: false, created: [], errors: [error] };
+      const created = [], errors = [];
+      for (const [i, row] of rows.entries()) {
+        const { value, errors: rowErrors } = normalizeCommitment(row, {
+          id: (!serverIds && row.id) || nextId('c'), now: now(), createdBy: viewer?.accountId || null,
+        });
+        if (rowErrors) { errors.push(`row ${i + 1}: ${rowErrors.join('; ')}`); continue; }
+        if (await getRaw(value.id)) { errors.push(`row ${i + 1}: id ${value.id} already exists`); continue; }
+        if (!dryRun) await kv.set(`commitment:${value.id}`, value);
+        created.push(value);
+      }
+      if (!dryRun && created.length) {
+        await appendReceipt({ action: 'commitments-imported', commitmentId: null, accountId: null,
+          actor: viewer?.accountId || 'system', detail: `${created.length} imported, ${errors.length} rejected` });
+      }
+      return { ok: errors.length === 0, dryRun, created, errors };
+    },
+
+    async loadSeed(viewer) {
+      const { commitments, demoWork } = buildSeed(now());
+      for (const c of commitments) await kv.set(`commitment:${c.id}`, c);
+      await kv.set('meta:demoWork', demoWork);
+      await appendReceipt({ action: 'demo-seed-loaded', commitmentId: null, accountId: null,
+        actor: viewer?.accountId || 'system',
+        detail: `${commitments.length} labelled fictional demo commitments (relative dates)` });
+      // One pending agent proposal so the Approval Inbox is demonstrable.
+      const drift = evaluateCommitments(commitments,
+        new Map(demoWork.map((w) => [w.key, w])), now());
+      const first = drift.find((d) => d.commitmentId === 'demo-1') || drift[0];
+      let proposal = null;
+      if (first) {
+        // A repeat Load keeps the seeded proposal for this drift. Its frozen
+        // summary carries daysLeft, so the payload hash alone cannot dedupe it.
+        for (const p of await service.listProposals(null, 'pending')) {
+          if (p.commitmentId !== first.commitmentId || p.payload.driftId !== first.id) continue;
+          if (isExpired(p)) await expireProposal(p, await getRaw(p.commitmentId), 'system');
+          else proposal ||= p;
+        }
+      }
+      if (first && !proposal) {
+        proposal = (await service.generateProposal({
+          commitmentId: first.commitmentId, driftId: first.id, driftEvent: first,
+          proposedBy: 'wordbound-agent', viewer: null,
+        })).proposal;
+      }
+      return { ok: true, loaded: commitments.length, proposalId: proposal?.id || null };
+    },
+
+    async purgeSeed(viewer) {
+      const demo = (await allCommitments()).filter((c) => c.isDemo);
+      for (const c of demo) {
+        await kv.delete(`commitment:${c.id}`);
+        for (const d of await kv.queryPrefix('drift:')) {
+          if (d.value.commitmentId === c.id) await kv.delete(d.key);
+        }
+      }
+      await kv.delete('meta:demoWork');
+      await appendReceipt({ action: 'demo-seed-purged', commitmentId: null, accountId: null,
+        actor: viewer?.accountId || 'system', detail: `${demo.length} demo commitments removed` });
+      return { ok: true, purged: demo.length };
+    },
+
+    /**
+     * Run the deterministic engine over visible commitments, persist drift
+     * (dedupe key commitmentId:rule), delete stale drift, derive health.
+     * workById: Map of Jira facts; demo work facts fill DEMO-* keys only
+     * when real facts are absent. Missing facts for linked keys become
+     * statusCategory 'unknown': never a fabricated verdict.
+     */
+    async scan({ viewer = null, workById = new Map(), workFetchError = null, persist = true } = {}) {
+      const commitments = await service.listCommitments(viewer);
+      const demoWork = (await kv.get('meta:demoWork')) || [];
+      const merged = new Map(demoWork.map((w) => [w.key, { ...w, isDemoFact: true }]));
+      for (const [k, v] of workById) merged.set(k, v); // real facts win
+      for (const c of commitments) {
+        for (const key of c.linkedWorkKeys || []) {
+          if (!merged.has(key)) merged.set(key, { key, statusCategory: 'unknown' });
+        }
+      }
+      const drift = evaluateCommitments(commitments, merged, now());
+      if (persist && !viewer) {
+        // Only the system scan rewrites the stored drift set, so a viewer
+        // with restricted visibility can never delete others' drift.
+        const current = new Set(drift.map((d) => `drift:${d.id}`));
+        for (const row of await kv.queryPrefix('drift:')) {
+          if (!current.has(row.key)) await kv.delete(row.key);
+        }
+        for (const d of drift) await kv.set(`drift:${d.id}`, d);
+        await kv.set('meta:lastScan', { at: now().toISOString(), openDrift: drift.length, workFetchError });
+      }
+      const byCommitment = new Map();
+      for (const d of drift) {
+        if (!byCommitment.has(d.commitmentId)) byCommitment.set(d.commitmentId, []);
+        byCommitment.get(d.commitmentId).push(d);
+      }
+      return {
+        scannedAt: now().toISOString(),
+        workFetchError,
+        commitments: commitments.map((c) => ({
+          ...c,
+          health: healthFor(c, byCommitment.get(c.id) || [], { workFetchError: !!workFetchError }),
+          drift: byCommitment.get(c.id) || [],
+        })),
+        drift,
+      };
+    },
+
+    async generateProposal({ commitmentId, driftId, driftEvent, summary, proposedBy, viewer }) {
+      const c = await getRaw(commitmentId);
+      if (!c || !isVisible(c, viewer)) return { ok: false, errors: ['not found or no access'] };
+      const storedDrift = driftEvent || (driftId ? await kv.get(`drift:${driftId}`) : null);
+      const action = storedDrift?.proposedAction || { type: 'create-task', summary: summary || '' };
+      const finalSummary = (summary || action.summary || '').trim();
+      if (!finalSummary) return { ok: false, errors: ['proposal summary is required'] };
+      // Frozen payload: approval executes exactly this, hash-bound.
+      const payload = {
+        commitmentId, accountId: c.accountId, driftId: driftId || null,
+        actionType: action.type || 'create-task', summary: finalSummary,
+        linkedWorkKeys: c.linkedWorkKeys || [],
+        clauseRef: c.source?.ref || null, sourceType: c.source?.type || null,
+      };
+      const proposal = {
+        id: nextId('prop'), commitmentId, accountId: c.accountId,
+        title: c.title, isDemo: c.isDemo === true,
+        proposedBy: proposedBy || 'wordbound-engine',
+        payload, payloadHash: hashObject(payload),
+        // Rationale is template-generated and labelled as such. An LLM may
+        // draft this text downstream (language only, with citations); it
+        // never influences the drift verdict or the frozen payload.
+        rationale: `Deterministic drift check: ${storedDrift ? `${storedDrift.rule} (${storedDrift.severity})` : 'manual proposal'}`
+          + ` against ${c.source?.ref ? `${c.source.type} ${c.source.ref}` : 'an unverified source'}.`
+          + ' Template rationale: no AI verdict involved.',
+        rationaleSource: 'template',
+        evidence: storedDrift?.evidence || [],
+        state: 'pending',
+        createdAt: now().toISOString(),
+        expiresAt: new Date(now().getTime() + 72 * 3600 * 1000).toISOString(),
+      };
+      await kv.set(`proposal:${proposal.id}`, proposal);
+      // One open proposal per frozen payload: a repeat or concurrent
+      // generate returns the open one; a decided one frees the slot.
+      const openKey = `proposal-open:${proposal.payloadHash}`;
+      while (!(await kv.claim(openKey, proposal.id))) {
+        const heldId = await kv.get(openKey);
+        const held = heldId && await kv.get(`proposal:${heldId}`);
+        // An expired proposal can never be approved, so it does not hold the slot.
+        if (held && isExpired(held)) await expireProposal(held, c, 'system');
+        else if (held && (held.state === 'pending' || held.state === 'executing')) {
+          await kv.delete(`proposal:${proposal.id}`);
+          return { ok: true, proposal: held, deduped: true };
+        }
+        await kv.delete(openKey);
+      }
+      await appendReceipt({ action: 'proposal-created', commitmentId, accountId: c.accountId,
+        proposalId: proposal.id, actor: proposal.proposedBy, detail: payload.actionType });
+      return { ok: true, proposal };
+    },
+
+    async listProposals(viewer, state = null) {
+      const rows = (await kv.queryPrefix('proposal:')).map((r) => r.value);
+      const commitments = new Map((await allCommitments()).map((c) => [c.id, c]));
+      return rows
+        .filter((p) => !state || p.state === state)
+        .filter((p) => {
+          const c = commitments.get(p.commitmentId);
+          return c ? isVisible(c, viewer) : !viewer;
+        })
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    },
+
+    /**
+     * openDriftIds: drift ids open right now for this approver (index.js
+     * passes its live scan). A drift-bound proposal whose drift has closed
+     * is refused, never applied over newer Jira state.
+     */
+    async decideProposal({ proposalId, approver, decision, comment = '', openDriftIds = null }) {
+      comment = typeof comment === 'string' ? comment.trim() : '';
+      // Identity first, then one message for missing and walled, so a
+      // guessed id never confirms that a proposal exists or its state.
+      if (!approver?.accountId) return { ok: false, errors: ['approver identity required'] };
+      const proposal = await kv.get(`proposal:${proposalId}`);
+      const c = proposal && await getRaw(proposal.commitmentId);
+      if (!c || !isVisible(c, approver)) return { ok: false, errors: ['not found or no access'] };
+      if (proposal.state !== 'pending' && proposal.state !== 'executing') {
+        return { ok: false, errors: [`proposal already ${proposal.state}`] };
+      }
+      const decisionKey = `decision:${proposal.id}`;
+      const claim = (d) => kv.claim(decisionKey, { decision: d, by: approver.accountId, at: now().toISOString() });
+      const alreadyDecided = { ok: false, errors: ['proposal already decided'] };
+      if (isExpired(proposal)) {
+        if (!(await expireProposal(proposal, c, approver.accountId))) return alreadyDecided;
+        return { ok: false, errors: ['proposal expired'] };
+      }
+      if (proposal.proposedBy === approver.accountId) {
+        return { ok: false, errors: ['proposer cannot approve their own proposal'] };
+      }
+      // Role gate: enforced when the site supplies roles; otherwise any
+      // account-visible human may decide and the receipt records that the
+      // role was unconfigured (honest, demoable, never silent).
+      const roles = approver.roles || [];
+      let roleCheck = 'unconfigured-allow-visible';
+      if (roles.length && !approver.isAdmin) {
+        const required = proposal.payload.actionType === 'waive'
+          ? ['legal', 'admin'] : [c.approverRole || 'account-owner', 'admin'];
+        if (!required.some((r) => roles.includes(r))) {
+          return { ok: false, errors: [`approver role required: ${required.join(' or ')}`] };
+        }
+        roleCheck = 'role-matched';
+      }
+      if (hashObject(proposal.payload) !== proposal.payloadHash) {
+        return { ok: false, errors: ['payload hash mismatch: proposal tampered or corrupted'] };
+      }
+      if (decision !== 'approve' && decision !== 'reject') return { ok: false, errors: [`unknown decision: ${decision}`] };
+
+      // Revalidate before anything is claimed: the frozen payload must still
+      // describe this commitment, and its drift must still be open.
+      if (decision === 'approve' && proposal.state === 'pending') {
+        const p = proposal.payload;
+        if (p.accountId !== c.accountId || p.clauseRef !== (c.source?.ref || null)
+          || p.sourceType !== (c.source?.type || null)
+          || JSON.stringify(p.linkedWorkKeys) !== JSON.stringify(c.linkedWorkKeys || [])) {
+          return { ok: false, errors: ['commitment changed since this proposal; generate a new one'] };
+        }
+        if (p.driftId && openDriftIds && !openDriftIds.includes(p.driftId)) {
+          return { ok: false, errors: ['drift no longer open; nothing to approve'] };
+        }
+      }
+
+      // Exactly one decision per proposal: the claim is atomic, so a double
+      // click, two approvers or approve-vs-reject cannot both proceed. A
+      // claim left by a run that died mid-way (Jira applied, KVS write lost)
+      // can be resumed by the same approver once its lease has run out.
+      let resumed = false;
+      if (!(await claim(decision))) {
+        const held = await kv.get(decisionKey);
+        const dead = held && now() - new Date(held.at) > DECISION_LEASE_MS;
+        if (!(dead && held.by === approver.accountId && held.decision === decision)) return alreadyDecided;
+        resumed = true;
+        const done = await decisionReceipt(proposal.id);
+        if (done) {
+          proposal.state = DECISION_STATE[done.action];
+          proposal.resultRef = done.resultRef || null;
+          await kv.set(`proposal:${proposal.id}`, proposal);
+          return { ok: proposal.state === 'executed' || proposal.state === 'rejected', proposal, receipt: done,
+            errors: proposal.state === 'failed' ? [done.note] : [] };
+        }
+      }
+
+      if (decision === 'reject') {
+        proposal.state = 'rejected';
+        proposal.decidedBy = approver.accountId;
+        proposal.decidedAt = now().toISOString();
+        proposal.decisionComment = comment;
+        // Receipt before state: a lost state write is finished on resume.
+        const receipt = await appendReceipt({ action: 'proposal-rejected', commitmentId: c.id,
+          accountId: c.accountId, proposalId: proposal.id, actor: approver.accountId,
+          detail: comment || 'rejected without comment', roleCheck });
+        await kv.set(`proposal:${proposal.id}`, proposal);
+        return { ok: true, proposal, receipt };
+      }
+
+      // Single-use approval token bound to payload hash + approver.
+      // Only its hash is stored; the token itself never leaves this call.
+      if (!proposal.approvalTokenHash) {
+        const token = randomToken();
+        proposal.approvalTokenHash = sha256(`${token}|${proposal.payloadHash}|${approver.accountId}`);
+        proposal.tokenExpiresAt = new Date(now().getTime() + 15 * 60 * 1000).toISOString();
+        proposal.tokenUsedAt = now().toISOString(); // consumed before execution
+        proposal.decidedBy = approver.accountId;
+        proposal.decidedAt = now().toISOString();
+        proposal.decisionComment = comment;
+      }
+      proposal.state = 'executing';
+      await kv.set(`proposal:${proposal.id}`, proposal);
+
+      let result;
+      try {
+        result = await execute(proposal.payload, c, approver, { idempotencyKey: proposal.id, resume: resumed });
+        proposal.state = 'executed';
+      } catch (e) {
+        if (e.retryable) {
+          // Nothing reached Jira: hand the proposal back, unreceipted, with a
+          // fresh token on the next approve. State first, then the claim, so a
+          // crash in between leaves only the same approver's lease to resume.
+          proposal.state = 'pending';
+          for (const k of ['approvalTokenHash', 'tokenExpiresAt', 'tokenUsedAt', 'decidedBy', 'decidedAt', 'decisionComment']) delete proposal[k];
+          await kv.set(`proposal:${proposal.id}`, proposal);
+          await kv.delete(decisionKey);
+          return { ok: false, retryable: true, proposal, errors: [e.message] };
+        }
+        result = { resultRef: null, note: `execution failed: ${e?.message || (typeof e === 'string' ? e : JSON.stringify(e)) || 'unknown error'}` };
+        proposal.state = 'failed';
+      }
+      proposal.resultRef = result.resultRef || null;
+      // Receipt before final state: if the state write is lost, the resume
+      // path above adopts this receipt instead of executing again.
+      const receipt = await appendReceipt({
+        action: proposal.state === 'executed' ? 'proposal-approved-executed' : 'proposal-approved-failed',
+        commitmentId: c.id, accountId: c.accountId, proposalId: proposal.id,
+        actor: approver.accountId, roleCheck,
+        detail: `${proposal.payload.actionType}: ${proposal.payload.summary}`,
+        resultRef: result.resultRef || null, note: result.note || null,
+        payloadHash: proposal.payloadHash,
+        tokenHashPrefix: proposal.approvalTokenHash.slice(0, 12),
+      });
+      await kv.set(`proposal:${proposal.id}`, proposal);
+      return { ok: proposal.state === 'executed', proposal, receipt, errors: proposal.state === 'executed' ? [] : [result.note] };
+    },
+
+    async listReceipts(viewer) {
+      const rows = (await kv.queryPrefix('receipt:')).map((r) => r.value)
+        .sort((a, b) => a.seq - b.seq);
+      if (!viewer) return rows;
+      const commitments = new Map((await allCommitments()).map((c) => [c.id, c]));
+      return rows.filter((r) => {
+        if (!r.commitmentId) return true; // seed/import system receipts
+        const c = commitments.get(r.commitmentId);
+        return c ? isVisible(c, viewer) : false;
+      });
+    },
+
+    async verifyReceiptChain(viewer = null) {
+      const rows = (await kv.queryPrefix('receipt:')).map((r) => r.value)
+        .sort((a, b) => a.seq - b.seq);
+      let prevHash = GENESIS, seq = 0;
+      for (const r of rows) {
+        const { hash, ...unsigned } = r;
+        if (r.seq !== seq + 1) return { ok: false, atSeq: r.seq, reason: 'seq gap' };
+        if (r.prevHash !== prevHash) return { ok: false, atSeq: r.seq, reason: 'prevHash mismatch' };
+        if (hashObject(unsigned) !== hash) return { ok: false, atSeq: r.seq, reason: 'hash mismatch' };
+        prevHash = hash; seq = r.seq;
+      }
+      // The head may lag after a failed meta write (appendReceipt heals it),
+      // but it never points past the last receipt unless one was removed.
+      const head = await kv.get('meta:receipts');
+      if (head && (head.seq > seq || (head.seq === seq && head.lastHash !== prevHash))) {
+        return { ok: false, atSeq: head.seq, reason: 'receipts missing after head' };
+      }
+      // Whole chain is verified; the count is what this viewer can see.
+      const receipts = viewer ? (await service.listReceipts(viewer)).length : rows.length;
+      return { ok: true, receipts, headHash: prevHash };
+    },
+
+    /** Prepare metadata-only graph objects + record connector status. */
+    async prepareConnectorIngest(connectionId) {
+      const commitments = await allCommitments();
+      const { objects, skipped } = buildGraphObjects(commitments);
+      const status = {
+        connectionId, preparedAt: now().toISOString(),
+        objectCount: objects.length, skipped,
+        note: 'Metadata only; clause excerpts and source links are never sent. Title and account name are sent as entered.',
+      };
+      await kv.set('conn:status', status);
+      return { objects, skipped, status };
+    },
+
+    async connectorStatus(viewer = null) {
+      const status = await kv.get('conn:status');
+      if (status?.skipped && viewer) {
+        const visible = new Set((await service.listCommitments(viewer)).map((c) => c.id));
+        status.skipped = status.skipped.filter((s) => visible.has(s.id));
+      }
+      return status || {
+        connectionId: null, objectCount: 0,
+        note: 'Connector not configured yet. Core ledger, drift, approval and receipts work without it.',
+      };
+    },
+
+    async lastScan(viewer = null) {
+      const last = (await kv.get('meta:lastScan')) || null;
+      if (!last || !viewer) return last;
+      const visible = new Set((await service.listCommitments(viewer)).map((c) => c.id));
+      const openDrift = (await kv.queryPrefix('drift:')).filter((r) => visible.has(r.value.commitmentId)).length;
+      return { ...last, openDrift };
+    },
+  };
+  return service;
+}

@@ -1,0 +1,15 @@
+// User-typed text shown on one line (comments, notes, clause refs). Bidi and
+// control characters would reorder or split what the approver reads, and a
+// typed middle dot would pass for the ' · ' field separator, so each is shown
+// as a visible \uXXXX escape. Line breaks become spaces. Stored records are untouched.
+const SPOOF = /[\u0000-\u0008\u000e-\u001f\u007f-\u009f\u00b7\u0387\u061c\u16eb\u200e\u200f\u2027\u202a-\u202e\u2066-\u2069\u2219\u22c5\u2e31\u30fb\uff65]/g;
+export const safeText = (s) => String(s)
+  .replace(/[\t\n\v\f\r\u2028\u2029]/g, ' ')
+  .replace(SPOOF, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
+
+// Audit Receipts "Detail" cell: what was approved, the Jira ref it produced,
+// and the executor's note (project and issue type actually used, or why it failed).
+export const receiptDetail = (r) => [r.detail, r.resultRef, r.note].filter((v) => typeof v === 'string' && v.trim()).map(safeText).join(' · ') || 'n/a';
+
+// Drift card "Evidence:" line, one source.field=value per fact.
+export const evidenceLine = (d) => d.evidence.map((e) => safeText(`${e.source}.${e.field}=${JSON.stringify(e.value)}`)).join(' · ');

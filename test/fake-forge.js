@@ -1,0 +1,125 @@
+// Shared fake Forge SDK boundary for tests that drive the REAL src/index.js.
+// @forge/kvs is backed by createMemoryKv(), @forge/api answers Jira REST
+// like a site, @forge/teamwork-graph records setObjects. service.js, the
+// drift engine and @forge/resolver run unmodified.
+// Needs: node --test --experimental-test-module-mocks (see package.json).
+import { mock } from 'node:test';
+import assert from 'node:assert/strict';
+import { createMemoryKv } from '../src/core/service.js';
+
+export const mem = createMemoryKv();
+const kvs = {
+  get: (k) => mem.get(k),
+  // keyPolicy FAIL_IF_EXISTS is check-and-set with no await in between,
+  // so it is atomic like the real KVS create-if-absent.
+  set(k, v, o) {
+    if (o?.keyPolicy === 'FAIL_IF_EXISTS' && mem._map.has(k)) return Promise.reject(new Error(`key ${k} already exists`));
+    return mem.set(k, v);
+  },
+  delete: (k) => mem.delete(k),
+  query() {
+    let prefix = '', lim = 10, from = 0;
+    const q = {
+      where(field, cond) { assert.equal(field, 'key'); prefix = cond.beginsWith; return q; },
+      limit(n) { lim = n; return q; },
+      cursor(c) { from = Number(c); return q; },
+      async getMany() {
+        const all = (await mem.queryPrefix(prefix)).sort((a, b) => a.key.localeCompare(b.key));
+        const next = from + lim;
+        return { results: all.slice(from, next), nextCursor: next < all.length ? String(next) : undefined };
+      },
+    };
+    return q;
+  },
+};
+const WhereConditions = { beginsWith: (beginsWith) => ({ beginsWith }) };
+
+// Fake Jira site. projects: keys that exist; issues: key -> REST issue;
+// groups: accountId -> [{ groupId, name }] for /rest/api/3/user/groups.
+// created/comments record writes; beforeWrite/afterWrite inject delay or
+// faults around a Jira mutation (afterWrite runs once the write is committed).
+// searchStatus: when set, /search/jql answers with that HTTP status (403, 404, 500).
+// issueTypes: project key -> [{ id, name, subtask }] for createmeta (unset = [Task]).
+// noComment: issue keys that exist but the caller may not comment on.
+// An issue exists when it is in issues or was created; comments on others are 404.
+// writable: project keys the caller may create issues in (null = every project),
+// answered by /rest/api/3/project/search?action=create, ordered by key.
+export const site = { projects: new Set(['DEMO', 'ENG']), writable: null, issues: new Map(), calls: [], groups: new Map(), searchStatus: null,
+  created: [], comments: new Map(), beforeWrite: null, afterWrite: null, issueTypes: new Map(), noComment: new Set() };
+const TASK = { id: '10001', name: 'Task', subtask: false };
+const typesOf = (p) => site.issueTypes.get(p) || [TASK];
+const exists = (k) => site.issues.has(k) || site.created.some((i) => i.key === k);
+export const jiraWrites = () => site.calls.filter((c) => c.method === 'POST' && c.url !== '/rest/api/3/search/jql');
+const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+async function requestJira(r, opts = {}) {
+  const url = r.value, method = opts.method || 'GET';
+  site.calls.push({ method, url });
+  if (url.startsWith('/rest/api/3/user/groups')) {
+    return json(200, site.groups.get(new URLSearchParams(url.split('?')[1]).get('accountId')) || []);
+  }
+  if (url === '/rest/api/3/search/jql') {
+    if (site.searchStatus) return json(site.searchStatus, {});
+    const label = /labels = "([^"]+)"/.exec(JSON.parse(opts.body).jql)?.[1];
+    if (label) return json(200, { issues: site.created.filter((i) => i.labels.includes(label)).map(({ key, type }) => ({ key, fields: { issuetype: { name: type } } })) });
+    const keys = [...JSON.parse(opts.body).jql.matchAll(/"([A-Z][A-Z0-9_]*-\d+)"/g)].map((m) => m[1]);
+    return json(200, { issues: keys.filter((k) => site.issues.has(k)).map((k) => site.issues.get(k)) });
+  }
+  if (url.startsWith('/rest/api/3/project/search')) {
+    const q = new URLSearchParams(url.split('?')[1]);
+    assert.equal(q.get('action'), 'create');
+    const values = [...site.projects].filter((k) => (!site.writable || site.writable.has(k)) && (!q.get('keys') || q.get('keys') === k))
+      .sort().slice(0, Number(q.get('maxResults') || 50)).map((key) => ({ key }));
+    return json(200, { values, isLast: true });
+  }
+  if (url.startsWith('/rest/api/3/mypermissions')) {
+    const q = new URLSearchParams(url.split('?')[1]);
+    assert.equal(q.get('permissions'), 'ADD_COMMENTS');
+    const k = q.get('issueKey');
+    // ponytail: real Jira's status for an unknown issueKey is not verified offline; any non-2xx is treated alike.
+    if (!exists(k)) return json(404, { errorMessages: ['Issue does not exist or you do not have permission to see it.'] });
+    return json(200, { permissions: { ADD_COMMENTS: { key: 'ADD_COMMENTS', havePermission: !site.noComment.has(k) } } });
+  }
+  const metaKey = /^\/rest\/api\/3\/issue\/createmeta\/([A-Z0-9_]+)\/issuetypes/.exec(url)?.[1];
+  if (metaKey) {
+    if (!site.projects.has(metaKey)) return json(404, {});
+    return json(200, { issueTypes: typesOf(metaKey), maxResults: 50, startAt: 0, total: typesOf(metaKey).length });
+  }
+  const commentKey = /^\/rest\/api\/3\/issue\/([A-Z0-9_]+-\d+)\/comment(\?|$)/.exec(url)?.[1];
+  if (commentKey && !exists(commentKey)) return json(404, { errorMessages: ['Issue does not exist or you do not have permission to see it.'] });
+  if (commentKey && method === 'GET') return json(200, { comments: site.comments.get(commentKey) || [] });
+  if (method !== 'POST') return json(404, {});
+  if (site.beforeWrite) { const r = await site.beforeWrite({ method, url }); if (r) return r; }
+  let res = json(404, {});
+  if (url === '/rest/api/3/issue') {
+    const { fields } = JSON.parse(opts.body);
+    const p = fields.project.key;
+    // ponytail: Jira's exact 400 body for an unknown project is not verified offline; only the status matters here.
+    if (!site.projects.has(p)) return json(400, { errors: { project: 'valid project is required' } });
+    const type = typesOf(p).find((t) => t.id === fields.issuetype?.id || t.name === fields.issuetype?.name);
+    if (!type) return json(400, { errors: { issuetype: 'Specify a valid issue type' } });
+    site.created.push({ key: `${p}-900`, labels: fields.labels || [], fields, type: type.name });
+    res = json(201, { key: `${p}-900` });
+  } else if (commentKey) {
+    if (site.noComment.has(commentKey)) return json(403, {});
+    if (!site.comments.has(commentKey)) site.comments.set(commentKey, []);
+    site.comments.get(commentKey).push({ id: String(site.comments.get(commentKey).length + 1), body: JSON.parse(opts.body).body });
+    res = json(201, { id: '1' });
+  }
+  if (site.afterWrite) await site.afterWrite({ method, url });
+  return res;
+}
+const route = (s, ...v) => ({ value: s.reduce((a, p, i) => a + p + (i < v.length ? encodeURIComponent(v[i]) : ''), '') });
+const api = { asUser: () => ({ requestJira }), asApp: () => ({ requestJira }) };
+export const graphCalls = [];
+const graph = { async setObjects(req) { graphCalls.push(req); return { success: true, results: { accepted: req.objects.map((o) => ({ entityType: 'atlassian:document', entityId: { id: o.id } })), rejected: [] } }; } };
+
+mock.module('@forge/kvs', { namedExports: { kvs, WhereConditions } });
+mock.module('@forge/api', { defaultExport: api, namedExports: { route } });
+mock.module('@forge/teamwork-graph', { namedExports: { graph } });
+export const index = await import('../src/index.js');
+
+// Invoke a UI resolver as accountId (null = no principal, i.e. anonymous).
+export const callAs = (accountId, functionKey, payload) => index.resolver(
+  { call: { functionKey, payload }, context: { extension: {} } },
+  accountId ? { principal: { accountId } } : {},
+);
