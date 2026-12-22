@@ -16,7 +16,7 @@ import ForgeReconciler, {
   Modal, ModalBody, ModalFooter, ModalHeader, ModalTitle, ModalTransition,
 } from '@forge/react';
 import { invoke } from '@forge/bridge';
-import { receiptDetail, evidenceLine, safeText } from './receipt-detail.js';
+import { receiptDetail, evidenceLine, approverLine, safeText } from './receipt-detail.js';
 
 const HEALTH = {
   kept: { appearance: 'success', label: 'KEPT' },
@@ -138,6 +138,18 @@ const App = () => {
   }, []);
   useEffect(() => { load(); }, [load]);
 
+  // Suggested approver per obligation on an At-Risk card or a pending proposal.
+  const [approvers, setApprovers] = useState({});
+  useEffect(() => {
+    if (!data) return;
+    const ids = [...new Set([...data.drift, ...(data.proposals || []).filter((p) => p.state === 'pending')].map((x) => x.commitmentId))];
+    if (!ids.length) return;
+    const unknown = (reason) => ({ status: 'UNKNOWN', reason });
+    invoke('suggestApprovers', { commitmentIds: ids })
+      .then((res) => setApprovers(Object.fromEntries(ids.map((id) => [id, res[id] || unknown('Not looked up (too many obligations at once).')]))))
+      .catch((e) => setApprovers(Object.fromEntries(ids.map((id) => [id, unknown(`lookup failed: ${e.message || 'error'}`)]))));
+  }, [data]);
+
   const act = async (fn, successMessage) => {
     setBusy(true); setNotice(null);
     try {
@@ -253,6 +265,7 @@ const App = () => {
                 <Text>
                   Evidence: {evidenceLine(d)}
                 </Text>
+                <Text>{approverLine(approvers[d.commitmentId])}</Text>
                 <Inline>
                   <Button
                     isDisabled={busy}
@@ -285,6 +298,7 @@ const App = () => {
                 {' '}· Linked work: {(p.payload.linkedWorkKeys || []).join(', ') || 'none'}
               </Text>
               <Text>{safeText(p.rationale)}</Text>
+              <Text>{approverLine(approvers[p.commitmentId])}</Text>
               <Inline space="space.100">
                 <Button
                   appearance="primary" isDisabled={busy}
