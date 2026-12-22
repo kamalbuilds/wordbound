@@ -1,8 +1,10 @@
 # Wordbound
 
-**Signed customer obligations, checked against the Jira work that has to deliver them.**
+**Catches the Jira work that will miss a signed customer promise, and shows what it costs.**
 
 Wordbound is an Atlassian Forge app for Jira and Jira Service Management. It keeps a ledger of what your company signed, watches the linked work for drift with a deterministic engine, and routes every corrective action through human approval. Every decision lands in a hash-chained audit receipt.
+
+Guardrails stop work that breaks a promise. Wordbound catches the work that fails to deliver one: the issue that is still open, or due a week after the date in the contract, with the dollars attached.
 
 Wordbound opens on the clause the delivery work just broke and the money that rides on it: a promised SSO date has slipped past the contract, and the page shows the dollars at risk. Jira only changes through a correction a human approved and a receipt can prove.
 
@@ -18,26 +20,27 @@ Most tools track what someone said in a meeting or a reply. Wordbound starts fro
 
 **Obligations Ledger.** Each commitment records the account, the promised term, the owner, the linked Jira or JSM work, and its signed source (contract, SOW or SLA, plus the clause reference). Health is derived per commitment: an active commitment reads kept, at risk, breached or unknown, and a closed one shows its status (fulfilled, superseded, waived, expired or voided). There is no aggregate score on purpose, because averaging a breached SLA with nine healthy ones hides the one that matters.
 
-**Deterministic drift detection.** An hourly scheduled scan, a check whenever the app loads, and a trigger on every Jira issue edit run eight rules:
+**Deterministic drift detection.** An hourly scheduled scan, a check whenever the app loads, and a trigger on every Jira issue edit run nine rules:
 
 | Rule | Fires when |
 |---|---|
-| `DATE_BREACHED` | the promised date has passed, the commitment is not marked fulfilled, and its linked work is not all done (no linked work counts as not done) |
+| `DATE_BREACHED` | the promised date has passed, the commitment is not marked fulfilled, and some linked work is still open (a commitment with no linked work counts as open) |
 | `DATE_AT_RISK` | the date is close and the linked work is stalled or blocked |
 | `SCOPE_MISSING` | a promised deliverable has no linked work |
 | `OWNER_MISSING` | the owner is missing or deactivated |
 | `SLA_FORECAST_BREACH` | an SLA breach forecast rule, shown on the labelled demo dataset: a linked JSM request's remaining SLA time drops below the warning threshold |
 | `NOTICE_WINDOW` | a renewal notice window is open with no decision recorded |
 | `STATUS_CONTRADICTION` | linked work was cancelled while the promise is still active |
+| `WORK_DUE_AFTER_PROMISE` | open linked work is scheduled after the promised date, so the promise is late before the date arrives |
 | `UNVERIFIED_SOURCE` | the commitment has no clause reference for its signed source |
 
-Each finding cites the commitment's clause reference next to the fact that triggered it: a date, the owner, or the observed Jira or JSM fact, depending on the rule.
+Each finding reads as a plain sentence that cites the clause next to the fact that triggered it, for example "Promised 15 Jan in MSA 7.2. Linked work PLAT-12 is now due 22 Jan: 7 days late." The machine fields behind a finding live in its audit receipt.
 
-**Real-time drift.** Editing a linked Jira issue re-evaluates its commitments at once. When the edit makes a promise late, Wordbound posts one comment on the issue that cites the clause. The comment is deduped, so the same finding never posts twice.
+**Real-time drift.** Editing a linked Jira issue re-evaluates its commitments at once. When the edit makes a promise late, or moves linked work past the promised date, Wordbound posts one comment on the issue that cites the clause. The comment is deduped, so the same finding never posts twice.
 
-**Value at risk.** Each finding carries the contract value it puts at risk, and the page header totals it. On the demo dataset the total is USD 1,712,500. Code does the sums.
+**Value at risk.** Each finding carries the contract value it puts at risk, and the page header totals it. On the demo dataset the total is USD 1,430,000. Code does the sums.
 
-**Suggested approver.** Each finding suggests who should approve the correction, read from the Teamwork Graph, with a labelled Jira REST fallback when the graph returns nothing.
+**Suggested approver.** Each finding suggests who should approve the correction, read from the Teamwork Graph through a persisted graph query. When the graph returns nobody, the line reads "Suggested from recent assignees" and names the assignee of the linked work.
 
 No language model decides drift. When work facts can't be fetched, health reads UNKNOWN instead of a guess.
 
@@ -47,7 +50,7 @@ No language model decides drift. When work facts can't be fetched, health reads 
 
 **Issue panel.** Any Jira issue shows the signed obligations it delivers, with a warning when the work and the promise disagree.
 
-**Your own data.** Create a commitment by hand and drift is checked on it immediately. Or import a contract register as CSV or JSON, with per-row validation and a dry-run mode. A fictional demo dataset, labelled DEMO and built with dates relative to today, is there for evaluation and purges in one click. The engine treats demo, imported and hand-made commitments the same way.
+**Your own data.** Create a commitment by hand and drift is checked on it immediately. Or import a contract register as CSV or JSON, with per-row validation and a dry-run mode. A fictional demo dataset, labelled DEMO and built with dates relative to today, is there for evaluation: it creates its own labelled Jira issues on your site, so editing a linked issue's due date triggers a real clause-citing comment. Loading it twice never duplicates issues, and it purges in one click. A Remove button on each commitment drops a single row and keeps its receipts. The engine treats demo, imported and hand-made commitments the same way.
 
 **Contract import.** Pick a `.txt` or `.md` attachment on the issue, or paste contract text, and a deterministic extractor (no AI, no egress) reads the obligations: "shall deliver ... by <date>", "within N (business) days", response and resolution times, renewal notice periods. Each one arrives as a draft carrying its verbatim quote and section number (§4.2, Section 7.2, 8.1). Nothing enters the ledger until a human clicks Confirm; then normal creation and the drift run apply, and the receipt chain records both the extraction and the confirmation. `seed/demo-msa-excerpt.md` is a labelled fictional MSA that extracts to twelve drafts.
 
@@ -55,8 +58,8 @@ No language model decides drift. When work facts can't be fetched, health reads 
 
 After installing Wordbound on a Jira Cloud site:
 
-1. Open **Wordbound Obligations** from the Jira apps menu. If the ledger is empty, go to **Import & Demo** and choose **Load demo dataset**.
-2. Open the **At-Risk Queue** and read the **SSO (SAML) live for Northwind** card (HIGH · DATE_AT_RISK): the clause citation next to the Jira fact. Its proposal is already waiting in the Approval Inbox, and **Generate proposal** on that card returns the same one.
+1. Open **Wordbound Obligations** from the Jira apps menu. If the ledger is empty, go to **Import & Demo** and choose **Load demo dataset**. It creates seven real Jira issues, labelled `wordbound-demo-*`, and the commitments that point at them.
+2. Open the **At-Risk Queue** and read the **SSO (SAML) live for Northwind** card (HIGH · DATE_AT_RISK): the clause citation next to the Jira fact. Its proposal is already waiting in the Approval Inbox, and **Generate proposal** on that card returns the same one. Open its linked Jira issue, move the due date past the promised date, and a Wordbound comment citing the clause lands on the issue within seconds.
 3. Open the **Approval Inbox** and click **Approve and execute** on the SSO proposal. Wordbound creates a Jira issue and the notice reads `Approved and executed. Receipt #<n> · jira:<KEY>-<n>`.
 4. Open **Audit Receipts** and click **Verify hash chain**.
 5. Create your own commitment with a past promised date and a clause reference. Drift fires straight away. Purge the demo dataset and your commitment stays.
@@ -84,11 +87,10 @@ Each surface below was seen working live on a real Jira Cloud site.
 
 **Teamwork Graph connector.** Commitments sync into the Teamwork Graph as graph objects, 9 accepted live, with a Sync button on the page for manual runs. Ingest carries metadata only: title, account, kind, clause reference, promised term, status and linked work. Clause excerpts and source links stay in Forge storage, and a test fails if either one reaches the ingest payload. Restricted commitments are excluded from ingest. The graph is also read: it supplies the suggested approver on each finding.
 
-**Marketplace.** Wordbound is packaged as a separate free Marketplace build, the second app "Wordbound for Jira", registered and deployed to production.
 
 ## Live evidence
 
-On a live Jira Cloud site, loading the labelled demo dataset produced 9 commitments and 8 drift findings. Approving the generated proposal created Jira task CLSD-7, and Verify hash chain reported "Chain verified: 11 receipts". The demo contract import yields 12 drafts, and the demo page totals USD 1,712,500 of value at risk.
+On a live Jira Cloud site, Load demo dataset created seven real Jira issues (CLSD-8 to CLSD-14) and seven commitments, with header, queue and panel all reading 5 open findings and USD 1,430,000 at risk. Moving the due date of the linked SSO issue to 1 Jan 2027 with one REST call posted this comment on it within seconds: "Promised 25 Dec in SOW-2026-114 §3.2 (demo). Linked work CLSD-8 is now due 1 Jan 2027: 7 days late." Loading the dataset a second time created no new issues. The suggested approver on the SSO proposal read "Alana Grant (project lead of CLSD). Source: Teamwork Graph", and Verify hash chain reported "Chain verified: 29 receipts".
 
 ## Tech
 
@@ -117,4 +119,4 @@ npm install
 npm test
 ```
 
-194 tests on Node's built-in test runner cover every drift rule, contract clause extraction and draft confirmation, the approval state machine, receipt-chain tamper detection, group visibility, import validation, the connector metadata guard, Jira mapping, licensing, and approvals on a fresh site with no `DEMO` project. Jira, JSM, Rovo and the Teamwork Graph are replaced in tests by an in-process fake (`test/fake-forge.js`) that returns realistic failures such as 404 on missing issues and projects with only sub-task issue types.
+187 tests on Node's built-in test runner cover every drift rule, contract clause extraction and draft confirmation, the approval state machine, receipt-chain tamper detection, group visibility, import validation, the connector metadata guard, Jira mapping, licensing, and approvals on a fresh site with no `DEMO` project. Jira, JSM, Rovo and the Teamwork Graph are replaced in tests by an in-process fake (`test/fake-forge.js`) that returns realistic failures such as 404 on missing issues and projects with only sub-task issue types.

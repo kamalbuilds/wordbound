@@ -21,8 +21,8 @@ Promises live in order forms, SOWs and call notes. JSM holds per-client SLA goal
 
 ## What makes it ours
 
-A deterministic drift engine with eight rules, clause citations beside every finding, human-approved corrections with frozen payloads, and hash-chained audit receipts that a Verify action re-checks.
+A deterministic drift engine with nine rules, clause citations beside every finding, human-approved corrections with frozen payloads, and hash-chained audit receipts that a Verify action re-checks.
 
 ## The bar for "it works"
 
-On a live Jira Cloud site, the labelled demo dataset produced 9 commitments and 8 drift findings, approving the generated proposal created Jira task CLSD-6 with receipt #3, and Verify hash chain reported "Chain verified: 3 receipts".
+On a live Jira Cloud site, Load demo dataset created seven real Jira issues (CLSD-8 to CLSD-14) and seven commitments, with header, queue and panel all reading 5 open findings and USD 1,430,000 at risk. Moving the due date of the linked SSO issue to 1 Jan 2027 with one REST call posted this comment on it within seconds: "Promised 25 Dec in SOW-2026-114 §3.2 (demo). Linked work CLSD-8 is now due 1 Jan 2027: 7 days late." Loading the dataset a second time created no new issues. The suggested approver on the SSO proposal read "Alana Grant (project lead of CLSD). Source: Teamwork Graph", and Verify hash chain reported "Chain verified: 29 receipts".

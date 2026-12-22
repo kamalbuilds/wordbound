@@ -1,0 +1,18 @@
+Wordbound live proof, one-atlas-d4p4w.atlassian.net, 2026-12-22 (deployed build = commit 916e8ae)
+
+1. QA leftovers removed through the app's own Remove commitment button (detail modal):
+   QA live recovery commitment (QA Customer, CLSD-7) and "Deliver the Single Sign-On (SAML) integration to Northwind Traders by 2026-12-25" (PLAT-33510).
+   Header before: "8 open drift now", queue (8). After both removals: header "5 open drift now", queue (5).
+   Purge demo dataset: "Demo dataset purged (9 commitments removed)", queue (0), header "0 open drift now".
+
+2. Load demo dataset: "Demo dataset loaded (7 commitments, one pending proposal in the Approval Inbox)". Header "5 open drift now", At-Risk Queue (5), Value at risk USD 1,430,000.
+   Real Jira issues created (JQL labels wordbound-demo-*): CLSD-8 Northwind SAML SSO (due 2026-12-25), CLSD-9 renewal brief, CLSD-10 audit-log export, CLSD-11 custom domain (Done), CLSD-12 support engineer, CLSD-13 QBR, CLSD-14 Globex renewal.
+   Second Load click: same 7 keys, no new issues (idempotent).
+
+3. REST PUT /rest/api/3/issue/CLSD-8 {duedate: 2027-01-01} -> 204. Within 25 s the Wordbound comment on CLSD-8:
+   "SSO (SAML) live for Northwind (Northwind Traders (demo)), high: Promised 25 Dec in SOW-2026-114 §3.2 (demo). Linked work CLSD-8 is now due 1 Jan 2027: 7 days late. Move CLSD-8 back to 25 Dec or tell the customer: it is scheduled 7 days after the promise."
+
+4. Approval Inbox proposal: "Suggested approver: Alana Grant (project lead of CLSD). Source: Teamwork Graph".
+   Detail card evidence: "Promised 25 Dec in SOW-2026-114 §3.2 (demo). 2 days left and linked work CLSD-8 is Open."
+
+5. QA artifacts deleted through Jira REST: DELETE CLSD-6, CLSD-7, PLAT-33510, PLAT-33511 (read-back: after PLAT-33511 404).
