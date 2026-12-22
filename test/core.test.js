@@ -4,7 +4,7 @@ import { createMemoryKv, createService, healthFor } from '../src/core/service.js
 import { sha256, hashObject } from '../src/core/hash.js';
 import { parseCsv, parseImport, normalizeCommitment } from '../src/core/validate.js';
 import { buildSeed } from '../src/core/seed.js';
-import { sanitizeForGraph, buildGraphObjects, batches } from '../src/core/graph.js';
+import { sanitizeForGraph, buildGraphObjects, batches, graphObjectErrors, syncObjects } from '../src/core/graph.js';
 import { jqlForKeys, mapIssue, planExecution } from '../src/core/jira.js';
 import { evaluateCommitments } from '../src/drift/engine.js';
 
@@ -177,18 +177,63 @@ test('graph guard: metadata only, excerpt/terms stripped, batches of 100', () =>
     kind: 'deliverable', status: 'active', dueDate: '2027-01-15', linkedWorkKeys: ['ENG-1'],
     createdAt: NOW.toISOString(), updatedAt: NOW.toISOString(), version: 2,
     source: { type: 'sow', ref: 'SOW-9 §2', excerpt: 'SECRET price $50,000 credit terms', url: 'https://secret.example/x' } };
-  const obj = sanitizeForGraph(c);
+  const APP = 'https://wordbound-test.atlassian.net/jira/apps/app-1/env-1';
+  const obj = sanitizeForGraph(c, { appUrl: APP });
   const text = JSON.stringify(obj);
   assert.ok(!text.includes('SECRET'));
   assert.ok(!text.includes('50,000'));
   assert.ok(!text.includes('secret.example'));
   assert.ok(text.includes('SOW-9 §2'));
-  assert.equal(obj['atlassian:document'].type.category, 'document');
+  assert.equal(obj['atlassian:document'].type.category, 'DOCUMENT');
   assert.equal(obj.permissions[0].accessControls[0].principals[0].type, 'ATLASSIAN_WORKSPACE');
-  const { objects, skipped } = buildGraphObjects([c, { ...c, id: 'c2', status: 'fulfilled' }]);
+  const { objects, skipped } = buildGraphObjects([c, { ...c, id: 'c2', status: 'fulfilled' }], { appUrl: APP });
   assert.equal(objects.length, 1);
   assert.equal(skipped.length, 1);
   assert.deepEqual(batches(Array(250).fill(0)).map((b) => b.length), [100, 100, 50]);
+});
+
+test('graph schema: url and every required field present, a missing one is caught and skipped', () => {
+  const c = { id: 'c1', title: 'SSO live', accountId: 'acme', kind: 'deliverable', status: 'active', dueDate: '2027-01-15',
+    createdAt: NOW.toISOString(), updatedAt: NOW.toISOString(), version: 1 };
+  const APP = 'https://wordbound-test.atlassian.net/jira/apps/app-1/env-1';
+  const obj = sanitizeForGraph(c, { appUrl: APP });
+  assert.deepEqual(graphObjectErrors(obj), []);
+  assert.equal(obj.url, `${APP}/commitment/c1`);
+  assert.equal(obj.updateSequenceNumber, NOW.getTime());
+  assert.ok(obj.description.includes('Account: acme'));
+  assert.equal(obj['atlassian:document'].type.mimeType, 'text/plain');
+  for (const [mutate, field] of [
+    [(o) => { delete o.url; }, 'url'], [(o) => { o.url = 'http://x.test/a'; }, 'url'],
+    [(o) => { delete o.createdAt; }, 'createdAt'], [(o) => { o.displayName = ' '; }, 'displayName'],
+    [(o) => { delete o['atlassian:document'].type.mimeType; }, 'type.mimeType'],
+    [(o) => { o.permissions = []; }, 'permissions'], [(o) => { o.updateSequenceNumber = 0; }, 'updateSequenceNumber'],
+  ]) {
+    const bad = structuredClone(obj); mutate(bad);
+    assert.ok(graphObjectErrors(bad).some((e) => e.includes(field)), `${field} not caught`);
+  }
+  // No site URL, no valid object: skipped with the reason, never sent.
+  const { objects, skipped } = buildGraphObjects([c]);
+  assert.equal(objects.length, 0);
+  assert.match(skipped[0].reason, /^schema: url missing/);
+});
+
+test('syncObjects: counts come from accepted/rejected, not batch size; failures and stale deletes are reported', async () => {
+  const logs = [];
+  const sdk = {
+    async setObjects({ objects }) {
+      if (objects[0].id === 'boom') return { success: false, error: 'HTTP 403' };
+      const ref = (o) => ({ entityType: 'atlassian:document', entityId: { id: o.id } });
+      return { success: true, results: { accepted: objects.slice(1).map(ref),
+        rejected: [{ key: ref(objects[0]), errors: [{ key: 'url', message: 'url is required' }] }] } };
+    },
+    async deleteObjectsByExternalId(req) { return req.externalIds.includes('bad') ? { success: false, error: 'nope' } : { success: true }; },
+  };
+  const ok = await syncObjects(sdk, { connectionId: 'k', objects: [{ id: 'a' }, { id: 'b' }, { id: 'c' }], staleIds: ['old'], log: (m) => logs.push(m) });
+  assert.deepEqual([ok.accepted, ok.deleted, ok.errors], [2, 1, []]);
+  assert.deepEqual(ok.rejected, [{ id: 'a', reasons: ['url: url is required'] }]);
+  assert.ok(logs.some((l) => l.includes('2 accepted, 1 rejected')) && logs.some((l) => l.includes('rejected a: url: url is required')));
+  const failed = await syncObjects(sdk, { connectionId: 'k', objects: [{ id: 'boom' }], staleIds: ['bad'], log: () => {} });
+  assert.deepEqual([failed.accepted, failed.deleted, failed.errors], [0, 0, ['HTTP 403', 'nope']]);
 });
 
 test('jira mapping: status categories, SLA shape, JQL validation', () => {
@@ -408,7 +453,7 @@ test('every typed title, account, owner, excerpt, SLA metric, summary and ration
     assert.deepEqual(raw, [], `${f} renders typed text raw`);
     counts[f] = (read(f).match(/safeText\(/g) || []).length;
   }
-  assert.deepEqual(counts, { 'global.jsx': 26, 'panel.jsx': 10 });
+  assert.deepEqual(counts, { 'global.jsx': 27, 'panel.jsx': 10 });
 });
 
 // Transient messages: validation and import errors that echo typed input,
@@ -437,7 +482,7 @@ test('typed or Jira-supplied spoof characters in error, import, Jira, approval, 
   const ok = await svc.decideProposal({ proposalId: proposal.proposal.id, approver, decision: 'approve' });
   const decided = (await svc.listProposals(judge)).find((p) => p.id === proposal.proposal.id);
   // Connector id: Atlassian supplies it in the graph:connector event; Wordbound does not check its format.
-  await svc.prepareConnectorIngest(P);
+  await svc.prepareConnectorIngest(P, { appUrl: 'https://x.atlassian.net/jira/apps/a/e' });
   const conn = await svc.connectorStatus(judge);
   // [what the resolver returned, what the UI shows for it]
   const sites = {
@@ -468,8 +513,8 @@ test('typed or Jira-supplied spoof characters in error, import, Jira, approval, 
   assert.ok(line.endsWith(` · jira:${ESC}`));
   // Connector line: the app's own wording, the Atlassian id escaped.
   assert.equal(conn.connectionId, P);
-  const connLine = `Connected (${safeText(conn.connectionId)}): ${conn.ingested ?? conn.objectCount ?? 0} obligation objects ingested, metadata only.`;
-  assert.equal(connLine, `Connected (${ESC}): 1 obligation objects ingested, metadata only.`);
+  const connLine = `Connected (${safeText(conn.connectionId)}): ${conn.ingested ?? conn.objectCount ?? 0} obligation objects accepted, ${conn.rejectedCount ?? 0} rejected, metadata only.`;
+  assert.equal(connLine, `Connected (${ESC}): 1 obligation objects accepted, 0 rejected, metadata only.`);
 });
 
 test('display escaping leaves every seed and demo message byte-identical', async () => {
@@ -498,7 +543,7 @@ test('display escaping leaves every seed and demo message byte-identical', async
   for (const p of decided) assert.equal(safeText(p.resultRef), p.resultRef);
   assert.equal((await svc.connectorStatus(judge)).connectionId, null);
   for (const id of ['conn-1', '7f3c2a10-4b6e-4d2a-9c1f-2e8b5d0a6f13', 'ari:cloud:ecosystem::connection/7f3c2a10-4b6e-4d2a-9c1f-2e8b5d0a6f13']) {
-    await svc.prepareConnectorIngest(id);
+    await svc.prepareConnectorIngest(id, { appUrl: 'https://x.atlassian.net/jira/apps/a/e' });
     assert.equal(safeText((await svc.connectorStatus(judge)).connectionId), id);
   }
   const { commitments, demoWork } = buildSeed(NOW);
@@ -533,5 +578,5 @@ test('every transient message in the UI goes through the display escape', async 
   assert.equal(reasons.length, 4);
   for (const r of reasons) assert.match(r, /^reason: '[^'`$\\]+'$/);
   assert.match(read('frontend/global.jsx'), /notice\.appearance === 'success' \? notice\.text : safeText\(notice\.text\)/);
-  assert.deepEqual({ g: (read('frontend/global.jsx').match(/safeText\(/g) || []).length, p: (read('frontend/panel.jsx').match(/safeText\(/g) || []).length }, { g: 26, p: 10 });
+  assert.deepEqual({ g: (read('frontend/global.jsx').match(/safeText\(/g) || []).length, p: (read('frontend/panel.jsx').match(/safeText\(/g) || []).length }, { g: 27, p: 10 });
 });

@@ -63,7 +63,7 @@ test('validation + CSV import: money fields', () => {
 });
 
 test('money never reaches the workspace-visible graph object', () => {
-  const { objects } = buildGraphObjects([{ ...base, contractValue: 480123, slaCreditPerBreach: 7654, version: 1, createdAt: NOW.toISOString() }]);
+  const { objects } = buildGraphObjects([{ ...base, contractValue: 480123, slaCreditPerBreach: 7654, version: 1, createdAt: NOW.toISOString() }], { appUrl: 'https://x.atlassian.net/jira/apps/a/e' });
   const text = JSON.stringify(objects);
   assert.ok(objects.length === 1 && !text.includes('480123') && !text.includes('7654'));
 });

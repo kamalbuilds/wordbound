@@ -658,11 +658,11 @@ export function createService({ kv, now = () => new Date(), idGen, jiraExecutor 
     },
 
     /** Prepare metadata-only graph objects + record connector status. */
-    async prepareConnectorIngest(connectionId) {
+    async prepareConnectorIngest(connectionId, { appUrl } = {}) {
       const commitments = await allCommitments();
-      const { objects, skipped } = buildGraphObjects(commitments);
+      const { objects, skipped } = buildGraphObjects(commitments, { appUrl });
       const status = {
-        connectionId, preparedAt: now().toISOString(),
+        ...(await kv.get('conn:status')), connectionId, preparedAt: now().toISOString(),
         objectCount: objects.length, skipped,
         note: 'Metadata only; clause excerpts and source links are never sent. Title and account name are sent as entered.',
       };

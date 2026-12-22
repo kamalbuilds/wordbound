@@ -13,11 +13,11 @@
 // - No external egress: Jira REST + Forge KVS + Teamwork Graph only
 //   (Runs on Atlassian eligible). Connector ingest is metadata-only.
 import ResolverModule from '@forge/resolver';
-import api, { route } from '@forge/api';
+import api, { route, getAppContext } from '@forge/api';
 import { kvs, WhereConditions } from '@forge/kvs';
 import { createService } from './core/service.js';
 import { adf, jqlForKeys, mapIssue, planExecution, validIssueKeys } from './core/jira.js';
-import { batches } from './core/graph.js';
+import { syncObjects } from './core/graph.js';
 import { CONTRACT_FILE, MAX_CONTRACT_CHARS } from './core/contract.js';
 import { SAMPLE_ACCOUNT, SAMPLE_CONTRACT, SAMPLE_LABEL } from './core/sample-contract.js';
 import { GRAPH_OPERATION, GRAPH_QUERY, COMMENT_WINDOW, MAX_COMMITMENTS, MAX_KEYS, issueAri, readGraph, suggestApprover } from './core/approver.js';
@@ -348,12 +348,21 @@ export const UNLICENSED = 'Wordbound is read-only on this site because its licen
 const unlicensed = (context) => context?.license != null && context.license.active !== true;
 const WRITES = new Set(['createCommitment', 'linkCommitment', 'importCommitments', 'loadSeed', 'purgeSeed',
   'generateProposal', 'approveProposal', 'rejectProposal',
-  'extractContract', 'confirmContractDraft', 'discardContractDraft']);
+  'extractContract', 'confirmContractDraft', 'discardContractDraft', 'syncGraph']);
+// Writes that can change what the connector shows: re-sync after they succeed.
+const GRAPH_SYNCED = new Set(['createCommitment', 'linkCommitment', 'importCommitments', 'loadSeed', 'purgeSeed',
+  'confirmContractDraft', 'approveProposal']);
 const defineResolver = resolver.define.bind(resolver);
-resolver.define = (name, fn) => defineResolver(name, !WRITES.has(name) ? fn : (req) =>
-  (unlicensed(req.context) && !(name === 'importCommitments' && req.payload?.dryRun === true)
-    ? { ok: false, unlicensed: true, errors: [UNLICENSED] }
-    : fn(req)));
+resolver.define = (name, fn) => defineResolver(name, !WRITES.has(name) ? fn : async (req) => {
+  if (unlicensed(req.context) && !(name === 'importCommitments' && req.payload?.dryRun === true)) {
+    return { ok: false, unlicensed: true, errors: [UNLICENSED] };
+  }
+  const result = await fn(req);
+  if (GRAPH_SYNCED.has(name) && result?.ok !== false && req.payload?.dryRun !== true) {
+    await syncGraphQuietly(req.context, name);
+  }
+  return result;
+});
 
 resolver.define('getLedger', async ({ context }) => ledgerFor(await viewerFromContext(context)));
 
@@ -452,6 +461,13 @@ resolver.define('discardContractDraft', async ({ payload, context }) =>
 
 resolver.define('loadSeed', async ({ context }) => service.loadSeed(await viewerFromContext(context)));
 resolver.define('purgeSeed', async ({ context }) => service.purgeSeed(await viewerFromContext(context)));
+
+resolver.define('syncGraph', async ({ context }) => {
+  const viewer = await viewerFromContext(context);
+  const r = await syncGraph({ context, reason: 'manual' });
+  // Skipped rows name walled commitments; show only what this viewer may see.
+  return { ...r, skipped: r.noConnection ? [] : (await service.connectorStatus(viewer)).skipped, errors: r.ok ? [] : [r.message] };
+});
 
 resolver.define('generateProposal', async ({ payload, context }) => {
   const viewer = await viewerFromContext(context);
@@ -643,42 +659,93 @@ export async function validateConnection(request = {}) {
   };
 }
 
-export async function onConnectionChange(request = {}) {
+// --- Teamwork Graph sync ---------------------------------------------------
+// Object urls deep-link to this app's global page, so they need the site base
+// URL: the resolver context carries it for UI calls, else Jira serverInfo
+// (asApp) answers it, and the last good value is kept in KVS for handlers
+// that have neither (the connector's onConnectionChange).
+async function siteBase(context) {
+  const stored = (await kv.get('meta:site'))?.url;
+  let site = context?.siteUrl || stored;
+  if (!site) {
+    try {
+      const response = await api.asApp().requestJira(route`/rest/api/3/serverInfo`, { headers: { Accept: 'application/json' } });
+      if (response.ok) site = (await response.json()).baseUrl;
+      else console.log(`[wordbound-twg] serverInfo HTTP ${response.status}`);
+    } catch (e) { console.log(`[wordbound-twg] serverInfo unavailable: ${e.message}`); }
+  }
+  if (typeof site !== 'string' || !site.trim()) return null;
+  site = (/^https?:\/\//.test(site) ? site : `https://${site}`).trim().replace(/\/+$/, '');
+  if (site !== stored) await kv.set('meta:site', { url: site });
+  return site;
+}
+
+// https://<site>/jira/apps/<appId>/<envId>: the documented jira:globalPage URL.
+async function appUrl(context) {
+  const site = await siteBase(context);
+  if (!site) return null;
+  const { appAri, environmentAri } = getAppContext();
+  return `${site}/jira/apps/${appAri.appId}/${environmentAri.environmentId}`;
+}
+
+/**
+ * Push every eligible commitment to the Teamwork Graph and remove the ones that
+ * stopped being eligible (fulfilled, walled, purged). Needs a connection, which
+ * Atlassian creates on onConnectionChange; until then there is nothing to do.
+ */
+async function syncGraph({ context, connectionId, reason }) {
+  const prev = await service.connectorStatus();
+  const id = connectionId || prev.connectionId;
+  if (!id) {
+    return { ok: false, noConnection: true, accepted: 0, rejected: [], deleted: 0, prepared: 0,
+      message: 'No Teamwork Graph connection yet. An admin connects Wordbound in Atlassian Administration, Connected apps.' };
+  }
+  let base = null;
+  try { base = await appUrl(context); } catch (e) { console.log(`[wordbound-twg] app url unavailable: ${e.message}`); }
+  const { objects, skipped, status } = await service.prepareConnectorIngest(id, { appUrl: base });
+  let result;
+  if (!base) {
+    result = { accepted: 0, rejected: [], deleted: 0,
+      errors: ['site URL unavailable, so object urls cannot be built; nothing was sent'] };
+  } else {
+    const sent = new Set(objects.map((o) => o.id));
+    try {
+      const { graph } = await import('@forge/teamwork-graph');
+      result = await syncObjects(graph, { objects, connectionId: id,
+        staleIds: (prev.syncedIds || []).filter((x) => !sent.has(x)) });
+    } catch (e) {
+      result = { accepted: 0, rejected: [], deleted: 0, errors: [`Teamwork Graph ingest unavailable: ${e.message}`] };
+    }
+  }
+  const { accepted, rejected, deleted, errors } = result;
+  const ok = errors.length === 0 && rejected.length === 0;
+  const message = `${accepted} accepted, ${rejected.length} rejected, ${deleted} removed, ${skipped.length} skipped`
+    + (rejected[0] ? `. First rejection ${rejected[0].id}: ${rejected[0].reasons.join('; ')}` : '')
+    + (errors.length ? `. ${errors.join('; ')}` : '');
+  console.log(`[wordbound-twg] sync (${reason}) connection ${id}: ${message}`);
+  await kv.set('conn:status', { ...status, ingested: accepted, rejected: rejected.slice(0, 20), rejectedCount: rejected.length,
+    deleted, syncedIds: base ? [...new Set([...(errors.length ? prev.syncedIds || [] : []), ...objects.map((o) => o.id)])] : (prev.syncedIds || []),
+    ingestedAt: new Date().toISOString(), syncReason: reason, syncError: errors[0] || null });
+  return { ok, connectionId: id, prepared: objects.length, accepted, rejected, deleted, skipped, errors, message };
+}
+
+// After a ledger write the user's action already succeeded; a failed sync is
+// logged and left for the next write or the manual button, never thrown.
+async function syncGraphQuietly(context, reason) {
+  try { await syncGraph({ context, reason }); }
+  catch (e) { console.log(`[wordbound-twg] sync after ${reason} failed: ${e.message}`); }
+}
+
+export async function onConnectionChange(request = {}, context) {
   const { action, connectionId } = request.body || request;
   if (action === 'DELETED') {
     // Atlassian deletes ingested graph data automatically; clean local state.
     await kv.delete('conn:status');
     return { success: true, action, message: 'Local connector state cleared; graph data removal is handled by Atlassian.' };
   }
-  const { objects, skipped } = await service.prepareConnectorIngest(connectionId);
-  let ingested = 0;
-  const rejected = [];
-  try {
-    // Verified SDK surface: import { graph } from '@forge/teamwork-graph';
-    // graph.setObjects({ objects, connectionId }), max 100 objects/call.
-    const { graph } = await import('@forge/teamwork-graph');
-    for (const batch of batches(objects)) {
-      const response = await graph.setObjects({ objects: batch, connectionId });
-      if (!response?.success) {
-        rejected.push({ error: response?.error || 'setObjects returned success=false' });
-        continue;
-      }
-      ingested += response.results?.accepted?.length ?? batch.length;
-      for (const r of response.results?.rejected || []) rejected.push(r);
-    }
-  } catch (e) {
-    // TODO(live-site): verify @forge/teamwork-graph availability/version and
-    // setObjects acceptance (incl. whether document `url` is required) on
-    // the dev site. Objects stay prepared in KVS status for retry; core
-    // ledger/drift/approval never depends on the connector.
-    return { success: false, action, prepared: objects.length, skipped,
-      message: `Teamwork Graph ingest unavailable: ${e.message}` };
-  }
-  const status = { ...(await service.connectorStatus()), ingested, rejected,
-    ingestedAt: new Date().toISOString() };
-  await kv.set('conn:status', status);
-  return { success: rejected.length === 0, action, ingested, rejected, skipped,
-    message: `${ingested} obligations ingested, ${rejected.length} rejected.` };
+  const r = await syncGraph({ context, connectionId, reason: `connection ${action}` });
+  return { success: r.ok, action, ingested: r.accepted, rejected: r.rejected, skipped: r.skipped,
+    message: `${r.accepted} obligations ingested, ${r.rejected.length} rejected.${r.errors?.length ? ` ${r.errors.join('; ')}` : ''}` };
 }
 
 // --- trigger: avi:jira:updated:issue ---------------------------------------

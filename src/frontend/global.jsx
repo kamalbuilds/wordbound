@@ -430,11 +430,17 @@ const App = () => {
           <Heading>Teamwork Graph connector</Heading>
           <Text>
             {data.connector?.connectionId
-              ? `Connected (${safeText(data.connector.connectionId)}): ${data.connector.ingested ?? data.connector.objectCount ?? 0} obligation objects ingested, metadata only.`
+              ? `Connected (${safeText(data.connector.connectionId)}): ${data.connector.ingested ?? data.connector.objectCount ?? 0} obligation objects accepted, ${data.connector.rejectedCount ?? 0} rejected${data.connector.syncError ? `, last sync error: ${safeText(data.connector.syncError)}` : ''}, metadata only.`
               : 'Not configured. An admin can connect it in Atlassian Administration → Apps → Connected apps → Wordbound → Connections. The ledger, drift checks, approvals and receipts work without it.'}
             {' '}Ingested data is workspace-visible, so Wordbound sends obligation metadata only,
             never clause excerpts or source links. Title and account name are sent as entered.
           </Text>
+          <Button isDisabled={busy} onClick={() => act(
+            () => invoke('syncGraph'),
+            (r) => `Teamwork Graph sync: ${r.accepted} accepted, ${r.rejected.length} rejected, ${r.deleted} removed, ${r.skipped.length} skipped.`,
+          )}>
+            Sync to Teamwork Graph
+          </Button>
           </Col>
         </TabPanel>
       </Tabs>

@@ -11,7 +11,7 @@
   "name": "wordbound",
   "private": true,
   "scripts": {
-    "test": "node --test --experimental-test-module-mocks test/drift.test.js test/core.test.js test/contract.test.js test/visibility.test.js test/state-machine.test.js test/judge-path.test.js test/demo-project.test.js test/licensing.test.js test/demo-fallback.test.js test/realtime-money.test.js test/contract-extract.test.js test/contract-import.test.js test/approver.test.js"
+    "test": "node --test --experimental-test-module-mocks test/drift.test.js test/core.test.js test/contract.test.js test/visibility.test.js test/state-machine.test.js test/judge-path.test.js test/demo-project.test.js test/licensing.test.js test/demo-fallback.test.js test/realtime-money.test.js test/contract-extract.test.js test/contract-import.test.js test/approver.test.js test/graph-sync.test.js"
   },
   "type": "module",
   "version": "0.1.0"
