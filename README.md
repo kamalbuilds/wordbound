@@ -39,6 +39,8 @@ Each finding cites the commitment's clause reference next to the fact that trigg
 
 **Your own data.** Create a commitment by hand and drift is checked on it immediately. Or import a contract register as CSV or JSON, with per-row validation and a dry-run mode. A fictional demo dataset, labelled DEMO and built with dates relative to today, is there for evaluation and purges in one click. The engine treats demo, imported and hand-made commitments the same way.
 
+**Contract import.** Pick a `.txt` or `.md` attachment on the issue, or paste contract text, and a deterministic extractor (no AI, no egress) reads the obligations: "shall deliver ... by <date>", "within N (business) days", response and resolution times, renewal notice periods. Each one arrives as a draft carrying its verbatim quote and section number (§4.2, Section 7.2, 8.1). Nothing enters the ledger until a human clicks Confirm; then normal creation and the drift run apply, and the receipt chain records both the extraction and the confirmation. `seed/demo-msa-excerpt.md` is a labelled fictional MSA that extracts to twelve drafts.
+
 ## Try it in five minutes
 
 After installing Wordbound on a Jira Cloud site:
@@ -91,7 +93,7 @@ Built entirely on Forge.
 | Graph ingest | Teamwork Graph connector |
 
 - `src/drift/engine.js`: the drift engine, pure JavaScript with no Forge or model dependency.
-- `src/core/`: approval service, validation and import, seed data, graph metadata guard, Jira mapping, hash chain.
+- `src/core/`: approval service, validation and import, contract clause extractor, seed data, graph metadata guard, Jira mapping, hash chain.
 - `src/index.js`: resolvers, actions, connector, scheduled scan, approval executor.
 - `src/frontend/`: UI Kit global page and issue panel.
 
@@ -102,4 +104,4 @@ npm install
 npm test
 ```
 
-136 tests on Node's built-in test runner cover every drift rule, the approval state machine, receipt-chain tamper detection, group visibility, import validation, the connector metadata guard, Jira mapping, licensing, and approvals on a fresh site with no `DEMO` project. Jira, JSM, Rovo and the Teamwork Graph are replaced in tests by an in-process fake (`test/fake-forge.js`) that returns realistic failures such as 404 on missing issues and projects with only sub-task issue types.
+159 tests on Node's built-in test runner cover every drift rule, contract clause extraction and draft confirmation, the approval state machine, receipt-chain tamper detection, group visibility, import validation, the connector metadata guard, Jira mapping, licensing, and approvals on a fresh site with no `DEMO` project. Jira, JSM, Rovo and the Teamwork Graph are replaced in tests by an in-process fake (`test/fake-forge.js`) that returns realistic failures such as 404 on missing issues and projects with only sub-task issue types.

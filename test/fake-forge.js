@@ -44,7 +44,9 @@ const WhereConditions = { beginsWith: (beginsWith) => ({ beginsWith }) };
 // An issue exists when it is in issues or was created; comments on others are 404.
 // writable: project keys the caller may create issues in (null = every project),
 // answered by /rest/api/3/project/search?action=create, ordered by key.
-export const site = { projects: new Set(['DEMO', 'ENG']), writable: null, issues: new Map(), calls: [], groups: new Map(), searchStatus: null,
+// attachments: id -> { issueKey, filename, text, size? } for GET issue?fields=attachment
+// and GET attachment/content/{id}?redirect=false.
+export const site = { attachments: new Map(), projects: new Set(['DEMO', 'ENG']), writable: null, issues: new Map(), calls: [], groups: new Map(), searchStatus: null,
   created: [], comments: new Map(), beforeWrite: null, afterWrite: null, issueTypes: new Map(), noComment: new Set() };
 const TASK = { id: '10001', name: 'Task', subtask: false };
 const typesOf = (p) => site.issueTypes.get(p) || [TASK];
@@ -83,6 +85,18 @@ async function requestJira(r, opts = {}) {
   if (metaKey) {
     if (!site.projects.has(metaKey)) return json(404, {});
     return json(200, { issueTypes: typesOf(metaKey), maxResults: 50, startAt: 0, total: typesOf(metaKey).length });
+  }
+  const attachKey = /^\/rest\/api\/3\/issue\/([A-Z0-9_]+-\d+)\?fields=attachment$/.exec(url)?.[1];
+  if (attachKey) {
+    if (!exists(attachKey)) return json(404, { errorMessages: ['Issue does not exist or you do not have permission to see it.'] });
+    return json(200, { key: attachKey, fields: { attachment: [...site.attachments]
+      .filter(([, a]) => a.issueKey === attachKey)
+      .map(([id, a]) => ({ id, filename: a.filename, size: a.size ?? Buffer.byteLength(a.text) })) } });
+  }
+  const contentId = /^\/rest\/api\/3\/attachment\/content\/(\d+)\?redirect=false$/.exec(url)?.[1];
+  if (contentId) {
+    const a = site.attachments.get(contentId);
+    return a ? new Response(a.text, { status: 200 }) : json(404, {});
   }
   const commentKey = /^\/rest\/api\/3\/issue\/([A-Z0-9_]+-\d+)\/comment(\?|$)/.exec(url)?.[1];
   if (commentKey && !exists(commentKey)) return json(404, { errorMessages: ['Issue does not exist or you do not have permission to see it.'] });

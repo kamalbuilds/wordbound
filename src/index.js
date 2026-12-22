@@ -16,6 +16,8 @@ import { kvs, WhereConditions } from '@forge/kvs';
 import { createService } from './core/service.js';
 import { adf, jqlForKeys, mapIssue, planExecution, validIssueKeys } from './core/jira.js';
 import { batches } from './core/graph.js';
+import { CONTRACT_FILE, MAX_CONTRACT_CHARS } from './core/contract.js';
+import { SAMPLE_ACCOUNT, SAMPLE_CONTRACT, SAMPLE_LABEL } from './core/sample-contract.js';
 
 // --- KVS adapter -----------------------------------------------------------
 // Verified vs Atlassian KVS query docs 18 Dec 2026: getMany() returns 10
@@ -315,7 +317,8 @@ export const UNLICENSED = 'Wordbound is read-only on this site because its licen
   + 'A site admin can subscribe to Wordbound in Atlassian Administration, then try again.';
 const unlicensed = (context) => context?.license != null && context.license.active !== true;
 const WRITES = new Set(['createCommitment', 'linkCommitment', 'importCommitments', 'loadSeed', 'purgeSeed',
-  'generateProposal', 'approveProposal', 'rejectProposal']);
+  'generateProposal', 'approveProposal', 'rejectProposal',
+  'extractContract', 'confirmContractDraft', 'discardContractDraft']);
 const defineResolver = resolver.define.bind(resolver);
 resolver.define = (name, fn) => defineResolver(name, !WRITES.has(name) ? fn : (req) =>
   (unlicensed(req.context) && !(name === 'importCommitments' && req.payload?.dryRun === true)
@@ -348,6 +351,74 @@ resolver.define('linkCommitment', async ({ payload, context }) =>
 resolver.define('importCommitments', async ({ payload, context }) =>
   service.importCommitments(payload?.text || '', await viewerFromContext(context),
     { dryRun: payload?.dryRun === true, serverIds: true }));
+
+// --- Contract import: Jira attachment or pasted text -> DRAFT commitments ---------
+// Runs as the viewer, so Jira's own permissions decide which attachments are
+// readable. read:jira-work already covers both calls (GET issue, GET attachment
+// content). Only .txt/.md under MAX_CONTRACT_CHARS are read; nothing leaves Jira.
+async function issueAttachments(issueKey) {
+  const response = await api.asUser().requestJira(
+    route`/rest/api/3/issue/${issueKey}?fields=attachment`, { headers: { Accept: 'application/json' } });
+  if (!response.ok) throw new Error(`Could not read attachments on ${issueKey} (HTTP ${response.status}).`);
+  return ((await response.json()).fields?.attachment || [])
+    .filter((a) => CONTRACT_FILE.test(a.filename || ''))
+    .map((a) => ({ id: String(a.id), filename: a.filename, size: a.size || 0 }));
+}
+
+async function readContractAttachment(issueKey, attachmentId) {
+  // The id must belong to this issue and be a .txt/.md of a readable size.
+  const file = (await issueAttachments(issueKey)).find((a) => a.id === String(attachmentId));
+  if (!file) throw new Error(`No .txt or .md attachment ${attachmentId} on ${issueKey}.`);
+  if (file.size > MAX_CONTRACT_CHARS * 4) throw new Error(`${file.filename} is ${file.size} bytes; the limit is ${MAX_CONTRACT_CHARS} characters.`);
+  // redirect=false: Jira streams the bytes itself instead of redirecting to the media host.
+  const response = await api.asUser().requestJira(
+    route`/rest/api/3/attachment/content/${file.id}?redirect=false`);
+  if (!response.ok) throw new Error(`Could not read ${file.filename} (HTTP ${response.status}).`);
+  const text = await response.text();
+  if (text.includes('\u0000')) throw new Error(`${file.filename} is not a text file.`);
+  return { text, label: file.filename };
+}
+
+const issueKeyOf = (payload) => validIssueKeys([payload?.issueKey || ''])[0] || null;
+
+resolver.define('listContractAttachments', async ({ payload }) => {
+  const issueKey = issueKeyOf(payload);
+  if (!issueKey) return { ok: false, errors: ['an issue key is required'] };
+  try { return { ok: true, attachments: await issueAttachments(issueKey) }; }
+  catch (e) { return { ok: false, errors: [e.message] }; }
+});
+
+resolver.define('extractContract', async ({ payload, context }) => {
+  const viewer = await viewerFromContext(context);
+  const issueKey = issueKeyOf(payload);
+  if (payload?.sample === true) {
+    return service.extractContractDrafts({ text: SAMPLE_CONTRACT, label: SAMPLE_LABEL, accountId: SAMPLE_ACCOUNT.id,
+      accountName: SAMPLE_ACCOUNT.name, issueKey, sample: true }, viewer);
+  }
+  let { text, label } = payload || {};
+  if (payload?.attachmentId) {
+    if (!issueKey) return { ok: false, errors: ['an issue key is required to read an attachment'] };
+    try { ({ text, label } = await readContractAttachment(issueKey, payload.attachmentId)); }
+    catch (e) { return { ok: false, errors: [e.message] }; }
+  }
+  return service.extractContractDrafts({ text, label, accountId: payload?.accountId,
+    accountName: payload?.accountName, issueKey }, viewer);
+});
+
+resolver.define('listContractDrafts', async ({ payload, context }) =>
+  ({ ok: true, drafts: await service.listContractDrafts(await viewerFromContext(context), { issueKey: issueKeyOf(payload) }) }));
+
+resolver.define('confirmContractDraft', async ({ payload, context }) => {
+  const viewer = await viewerFromContext(context);
+  const result = await service.confirmContractDraft({ draftId: payload?.draftId, dueDate: payload?.dueDate }, viewer);
+  if (!result.ok) return result;
+  // Activation runs the rules immediately, as for a hand-made commitment.
+  const mine = (await ledgerFor(viewer)).commitments.find((c) => c.id === result.commitment.id);
+  return { ...result, health: mine?.health, drift: mine?.drift || [] };
+});
+
+resolver.define('discardContractDraft', async ({ payload, context }) =>
+  service.discardContractDraft({ draftId: payload?.draftId }, await viewerFromContext(context)));
 
 resolver.define('loadSeed', async ({ context }) => service.loadSeed(await viewerFromContext(context)));
 resolver.define('purgeSeed', async ({ context }) => service.purgeSeed(await viewerFromContext(context)));
