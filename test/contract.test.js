@@ -263,6 +263,9 @@ test('graph:connector handlers return the SDK response shape', async () => {
   const l = await call('getLedger');
   assert.equal(l.connector.connectionId, 'conn-1');
   assert.ok(l.connector.ingested > 0);
+  assert.equal(l.connector.ingested, graphCalls.at(-1).objects.length, 'every object sent was accepted');
+  assert.equal(l.connector.rejectedCount, 0);
+  assert.ok(graphCalls.at(-1).objects.every((o) => /^https:\/\/.+\/jira\/apps\/.+\/commitment\/.+/.test(o.url)));
   const del = await index.onConnectionChange({ body: { action: 'DELETED', connectionId: 'conn-1' } });
   assert.equal(del.success, true);
 });

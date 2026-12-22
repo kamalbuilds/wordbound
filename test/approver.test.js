@@ -8,7 +8,6 @@ import { rankApprover, readGraph } from '../src/core/approver.js';
 import { approverLine } from '../src/frontend/receipt-detail.js';
 
 const reply = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
-const ari = (id) => `ari:cloud:identity::user/${id}`;
 const user = (accountId, displayName) => ({ accountId, displayName });
 const graphUser = (id, name) => ({ accountId: id, name });
 const DANA = user('lead-1', 'Dana Lead'), RUBY = user('rest-only', 'Ruby Rest'), RAE = user('rep-1', 'Rae Reporter');

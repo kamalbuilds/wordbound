@@ -47,7 +47,8 @@ const WhereConditions = { beginsWith: (beginsWith) => ({ beginsWith }) };
 // attachments: id -> { issueKey, filename, text, size? } for GET issue?fields=attachment
 // and GET attachment/content/{id}?redirect=false.
 // projectLeads: project key -> { accountId, displayName } for /rest/api/3/project/{key}.
-export const site = { attachments: new Map(), projectLeads: new Map(), projects: new Set(['DEMO', 'ENG']), writable: null, issues: new Map(), calls: [], groups: new Map(), searchStatus: null,
+// baseUrl: answered by GET /rest/api/3/serverInfo (null = the call fails with 503).
+export const site = { baseUrl: 'https://wordbound-test.atlassian.net', attachments: new Map(), projectLeads: new Map(), projects: new Set(['DEMO', 'ENG']), writable: null, issues: new Map(), calls: [], groups: new Map(), searchStatus: null,
   created: [], comments: new Map(), beforeWrite: null, afterWrite: null, issueTypes: new Map(), noComment: new Set() };
 const TASK = { id: '10001', name: 'Task', subtask: false };
 const typesOf = (p) => site.issueTypes.get(p) || [TASK];
@@ -57,6 +58,7 @@ const json = (status, body) => new Response(JSON.stringify(body), { status, head
 async function requestJira(r, opts = {}) {
   const url = r.value, method = opts.method || 'GET';
   site.calls.push({ method, url });
+  if (url === '/rest/api/3/serverInfo') return site.baseUrl ? json(200, { baseUrl: site.baseUrl }) : json(503, {});
   if (url.startsWith('/rest/api/3/user/groups')) {
     return json(200, site.groups.get(new URLSearchParams(url.split('?')[1]).get('accountId')) || []);
   }
@@ -142,11 +144,40 @@ async function requestTeamworkGraph(query, variables, operationName) {
   return (twg.respond || emptyGraph)(query, variables);
 }
 const api = { asUser: () => ({ requestJira, requestTeamworkGraph }), asApp: () => ({ requestJira }) };
-export const graphCalls = [];
-const graph = { async setObjects(req) { graphCalls.push(req); return { success: true, results: { accepted: req.objects.map((o) => ({ entityType: 'atlassian:document', entityId: { id: o.id } })), rejected: [] } }; } };
+export const graphCalls = [], graphDeletes = [];
+// Stands in for the real setObjects: success:true with accepted[] and rejected[],
+// rejecting an object the way Atlassian does when a required field is missing
+// (required list copied from the Teamwork Graph Document docs, not from src/).
+// fail: when set, setObjects answers { success: false, error: fail }.
+// rejectId: an object id Atlassian refuses for a reason the schema check cannot see.
+export const graphFake = { fail: null, rejectId: null };
+const blank = (v) => typeof v !== 'string' || !v.trim();
+const missing = (o) => o.id === graphFake.rejectId ? ['forced'] : [
+  ...['schemaVersion', 'id', 'displayName', 'url', 'createdAt', 'lastUpdatedAt'].filter((k) => blank(o[k])),
+  ...(Number.isInteger(o.updateSequenceNumber) ? [] : ['updateSequenceNumber']),
+  ...(o.permissions?.[0]?.accessControls?.[0]?.principals?.length ? [] : ['permissions']),
+  ...(blank(o['atlassian:document']?.type?.category) ? ['atlassian:document.type.category'] : []),
+  ...(blank(o['atlassian:document']?.type?.mimeType) ? ['atlassian:document.type.mimeType'] : []),
+  ...(blank(o['atlassian:document']?.content?.text) ? ['atlassian:document.content.text'] : []),
+];
+const graph = {
+  async setObjects(req) {
+    graphCalls.push(req);
+    if (graphFake.fail) return { success: false, error: graphFake.fail };
+    const bad = req.objects.map((o) => [o, missing(o)]).filter(([, m]) => m.length);
+    const ref = (o) => ({ entityType: 'atlassian:document', entityId: { id: o.id } });
+    return { success: true, results: {
+      accepted: req.objects.filter((o) => !bad.some(([b]) => b === o)).map(ref),
+      rejected: bad.map(([o, m]) => ({ key: ref(o), errors: m.map((key) => ({ key, message: `${key} is required` })) })),
+    } };
+  },
+  async deleteObjectsByExternalId(req) { graphDeletes.push(req); return { success: true }; },
+};
 
 mock.module('@forge/kvs', { namedExports: { kvs, WhereConditions } });
-mock.module('@forge/api', { defaultExport: api, namedExports: { route } });
+const ari = (appId, environmentId) => ({ appAri: { appId }, environmentAri: { environmentId } });
+const getAppContext = () => ari('11111111-app', '22222222-env');
+mock.module('@forge/api', { defaultExport: api, namedExports: { route, getAppContext } });
 mock.module('@forge/teamwork-graph', { namedExports: { graph } });
 export const index = await import('../src/index.js');
 
