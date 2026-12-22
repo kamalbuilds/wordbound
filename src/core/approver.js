@@ -3,23 +3,31 @@
 // builds the graph query, reads its answer and ranks people. A suggestion is
 // advice only: it never touches a proposal, its frozen payload or a receipt.
 //
-// Graph read API: api.asUser().requestTeamworkGraph(query, variables) against
-// jira_issuesByIds(ids: [ARI]), verified live against the gateway schema
-// (the work item exposes assignee, reporter and comments). A scope the admin has not granted is
-// not an error: the rows are silently omitted, so an empty answer falls back
-// to Jira REST and says so. No documented graph field names a project lead, so
-// the lead always comes from Jira REST.
+// Graph read API: api.asUser().requestTeamworkGraph(query, variables) runs a
+// Cypher query through the Teamwork Graph GraphQL field cypherQuery. A scope
+// the admin has not granted is not an error: the rows are silently omitted, so
+// an empty answer falls back to Jira REST and says so. No documented graph
+// field names a project lead, so the lead always comes from Jira REST.
 
 export const MAX_COMMITMENTS = 20;
 export const MAX_KEYS = 3; // linked issues read per obligation
 export const COMMENT_WINDOW_DAYS = 30;
 export const GRAPH_OPERATION = 'WordboundApproverPeople';
-export const GRAPH_QUERY = `query WordboundApproverPeople($ids: [ID!]!) {
-  jira_issuesByIds(ids: $ids) {
-    assignee { accountId name } reporter { accountId name }
-    comments(first: 25) { edges { node { created author { accountId name } } } }
+export const GRAPH_QUERY = `query WordboundApproverPeople($cypherQuery: String!, $params: CypherRequestParams) {
+  cypherQuery(query: $cypherQuery, params: $params) {
+    edges { node { columns { key value { __typename
+      ... on CypherQueryResultListNode { nodes { id data { __typename
+        ... on AtlassianUser { accountId name }
+        ... on JiraWorkItemComment { createdAt author { accountId name } }
+      } } }
+    } } } }
   }
 }`;
+export const GRAPH_CYPHER = `MATCH (item:JiraWorkItem {ari: $itemAri})
+OPTIONAL MATCH (item)<-[:atlassian_user_assigned_jira_work_item]-(a:AtlassianUser)
+OPTIONAL MATCH (item)<-[:atlassian_user_created_jira_work_item]-(r:AtlassianUser)
+OPTIONAL MATCH (item)-[:jira_work_item_has_jira_work_item_comment]->(c:JiraWorkItemComment)
+RETURN collect(distinct a) AS assignees, collect(distinct r) AS reporters, collect(distinct c) AS comments`;
 
 export const issueAri = (cloudId, issueId) => `ari:cloud:jira:${cloudId}:issue/${issueId}`;
 
@@ -43,11 +51,12 @@ export function readGraph({ status = 200, body = null, error = null, now = Date.
   if (status >= 400 || (errors.length && !body?.data)) return { failed: errors[0]?.message || `HTTP ${status}` };
   const people = [];
   const add = (u, role) => { if (u?.accountId) people.push({ accountId: u.accountId, name: u.name || null, role }); };
-  const issue = body?.data?.jira_issuesByIds?.[0];
+  const cols = Object.fromEntries((body?.data?.cypherQuery?.edges?.[0]?.node?.columns || [])
+    .map((c) => [c.key, (c.value?.nodes || []).map((n) => n.data).filter(Boolean)]));
   const since = now - COMMENT_WINDOW_DAYS * 86400000;
-  add(issue?.assignee, 'assignee');
-  add(issue?.reporter, 'reporter');
-  for (const e of issue?.comments?.edges || []) if (Date.parse(e?.node?.created) >= since) add(e.node.author, 'contributor');
+  for (const u of cols.assignees || []) add(u, 'assignee');
+  for (const u of cols.reporters || []) add(u, 'reporter');
+  for (const c of cols.comments || []) if (Date.parse(c.createdAt) >= since) add(c.author, 'contributor');
   return { people };
 }
 

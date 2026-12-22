@@ -30,9 +30,11 @@ async function commitment(linkedWorkKeys = 'CLSD-1;CLSD-2;CLSD-3', extra = {}) {
   return r.commitment.id;
 }
 const suggest = async (id, who = 'alice') => (await callAs(who, 'suggestApprovers', { commitmentIds: [id] }))[id];
-const graphAnswer = () => reply(200, { data: {
-  jira_issuesByIds: [{ assignee: graphUser('lead-1', 'Dana Lead'), reporter: graphUser('rep-1', 'Rae Reporter'),
-    comments: { edges: [{ node: { created: new Date().toISOString(), author: graphUser('carol', 'Carol C') } }] } }] } });
+const column = (key, ...data) => ({ key, value: { __typename: 'CypherQueryResultListNode', nodes: data.map((d, i) => ({ id: `n${i}`, data: d })) } });
+const cypherBody = (assignees, reporters, comments) => ({ data: { cypherQuery: { edges: [{ node: { columns: [
+  column('assignees', ...assignees), column('reporters', ...reporters), column('comments', ...comments)] } }] } } });
+const graphAnswer = () => reply(200, cypherBody([graphUser('lead-1', 'Dana Lead')], [graphUser('rep-1', 'Rae Reporter')],
+  [{ createdAt: new Date().toISOString(), author: graphUser('carol', 'Carol C') }]));
 
 test('graph hit: graph people win, source is labelled, reason names the evidence', async () => {
   reset();
@@ -44,9 +46,9 @@ test('graph hit: graph people win, source is labelled, reason names the evidence
   assert.equal(s.reason, 'project lead of CLSD, assignee of 3 linked issues');
   assert.equal(s.note, null);
   assert.equal(twgCalls.length, 3);
-  assert.deepEqual(twgCalls.map((c) => c.variables.ids[0]).sort(),
+  assert.deepEqual(twgCalls.map((c) => c.variables.params.itemAri).sort(),
     [1, 2, 3].map((n) => `ari:cloud:jira:site-1:issue/${10000 + n}`));
-  assert.ok(twgCalls.every((c) => c.operationName === 'WordboundApproverPeople'));
+  assert.ok(twgCalls.every((c) => c.operationName === 'WordboundApproverPeople' && /atlassian_user_assigned_jira_work_item/.test(c.variables.cypherQuery)));
 });
 
 test('graph empty: falls back to Jira REST and labels it', async () => {
@@ -61,7 +63,7 @@ test('graph empty: falls back to Jira REST and labels it', async () => {
 });
 
 test('graph answers 5xx or a schema error: Jira REST fallback names the failure', async () => {
-  for (const bad of [() => reply(500, {}), () => reply(200, { errors: [{ message: 'Cannot query field "jira_issuesByIds"' }] })]) {
+  for (const bad of [() => reply(500, {}), () => reply(200, { errors: [{ message: 'Cannot query field "cypherQuery"' }] })]) {
     reset({ assignee: DANA });
     twg.respond = bad;
     const s = await suggest(await commitment());
@@ -137,10 +139,10 @@ test('ranking: project lead outweighs one reporter, assignee count adds up, ties
 });
 
 test('readGraph: missing scope is empty rows, not an error', () => {
-  assert.deepEqual(readGraph({ body: { data: { jira_issuesByIds: [{ assignee: null, reporter: null, comments: { edges: [] } }] } } }), { people: [] });
-  const old = { node: { created: '2026-01-01T00:00:00Z', author: graphUser('old', 'Old') } };
-  const fresh = { node: { created: '2026-02-01T00:00:00Z', author: graphUser('new', 'New') } };
-  const body = { data: { jira_issuesByIds: [{ comments: { edges: [old, fresh] } }] } };
+  assert.deepEqual(readGraph({ body: cypherBody([], [], []) }), { people: [] });
+  const old = { createdAt: '2026-01-01T00:00:00Z', author: graphUser('old', 'Old') };
+  const fresh = { createdAt: '2026-02-01T00:00:00Z', author: graphUser('new', 'New') };
+  const body = cypherBody([], [], [old, fresh]);
   assert.deepEqual(readGraph({ body, now: Date.parse('2026-02-10T00:00:00Z') }).people.map((p) => p.accountId), ['new'], 'comments older than 30 days are dropped');
   assert.equal(readGraph({ status: 403 }).denied, 'HTTP 403');
 });

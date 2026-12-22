@@ -20,7 +20,7 @@ import { adf, jqlForKeys, mapIssue, planExecution, validIssueKeys } from './core
 import { syncObjects } from './core/graph.js';
 import { CONTRACT_FILE, MAX_CONTRACT_CHARS } from './core/contract.js';
 import { SAMPLE_ACCOUNT, SAMPLE_CONTRACT, SAMPLE_LABEL } from './core/sample-contract.js';
-import { GRAPH_OPERATION, GRAPH_QUERY, MAX_COMMITMENTS, MAX_KEYS, issueAri, readGraph, suggestApprover } from './core/approver.js';
+import { GRAPH_OPERATION, GRAPH_QUERY, GRAPH_CYPHER, MAX_COMMITMENTS, MAX_KEYS, issueAri, readGraph, suggestApprover } from './core/approver.js';
 
 // --- KVS adapter -----------------------------------------------------------
 // Verified vs Atlassian KVS query docs 18 Dec 2026: getMany() returns 10
@@ -533,7 +533,7 @@ async function fetchProjectLead(projectKey) {
 async function fetchGraphPeople(cloudId, issue) {
   try {
     const response = await api.asUser().requestTeamworkGraph(
-      GRAPH_QUERY, { ids: [issueAri(cloudId, issue.id)] }, GRAPH_OPERATION);
+      GRAPH_QUERY, { cypherQuery: GRAPH_CYPHER, params: { itemAri: issueAri(cloudId, issue.id) } }, GRAPH_OPERATION);
     return readGraph({ status: response.status, body: await response.json().catch(() => null) });
   } catch (error) {
     return readGraph({ error });
