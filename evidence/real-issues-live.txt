@@ -16,3 +16,5 @@ Wordbound live proof, one-atlas-d4p4w.atlassian.net, 2026-12-22 (deployed build 
    Detail card evidence: "Promised 25 Dec in SOW-2026-114 §3.2 (demo). 2 days left and linked work CLSD-8 is Open."
 
 5. QA artifacts deleted through Jira REST: DELETE CLSD-6, CLSD-7, PLAT-33510, PLAT-33511 (read-back: after PLAT-33511 404).
+
+6. Re-arm proof: CLSD-8 due date back to 2026-12-25 (no comment), then 2027-01-01 again -> second comment 84922 posted at 04:16 -0500 with the same sentence. Both comments then deleted through REST (204) and the due date reset to 2026-12-25 so the film starts clean (CLSD-8 comments: []).
