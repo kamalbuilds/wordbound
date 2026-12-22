@@ -17,10 +17,12 @@ const call = (functionKey, payload) => callAs(JUDGE, functionKey, payload);
 const filled = (v, what) => assert.ok(v !== undefined && v !== null && v !== '', `${what} is empty: ${JSON.stringify(v)}`);
 const HEALTH = ['kept', 'at_risk', 'breached', 'unknown', 'fulfilled'];
 const SEVERITY = ['critical', 'high', 'medium', 'low'];
+const fmtDay = (iso) => `${Number(iso.slice(8))} ${['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][Number(iso.slice(5, 7)) - 1]}`;
 
 // global.jsx renders these from every drift event (queue, detail modal, issue panel).
 function assertDriftCard(d) {
-  for (const k of ['id', 'rule', 'title', 'commitmentId']) filled(d[k], `drift.${k}`);
+  for (const k of ['id', 'rule', 'title', 'commitmentId', 'explain']) filled(d[k], `drift.${k}`);
+  assert.doesNotMatch(d.explain, /[a-z]+\.[a-zA-Z]+=/, 'the card sentence carries no source.field=value debug text');
   assert.ok(SEVERITY.includes(d.severity), `drift.severity ${d.severity}`);
   filled(d.proposedAction?.summary, 'drift.proposedAction.summary');
   assert.ok(Array.isArray(d.evidence) && d.evidence.length, 'drift.evidence must be a non-empty array');
@@ -57,6 +59,7 @@ function assertReceiptRow(r) {
 
 test('demo flow, DEMO_SCRIPT order, through the real resolver', async (t) => {
   mem._map.clear();
+  site.created.length = 0;
 
   await t.test('empty install: getLedger shape before any data', async () => {
     const l = await call('getLedger');
@@ -65,11 +68,13 @@ test('demo flow, DEMO_SCRIPT order, through the real resolver', async (t) => {
     filled(l.connector?.note, 'connector.note');
   });
 
-  let pendingId;
+  let pendingId, demoIssues;
   await t.test('Import & Demo -> Load demo dataset', async () => {
     const r = await call('loadSeed');
     assert.equal(r.ok, true);
-    assert.equal(r.loaded, 9); // `${r.loaded} commitments`
+    assert.equal(r.loaded, 7); // `${r.loaded} commitments`
+    assert.equal(r.createdIssues.length, 7, 'real Jira issues created for the linked work');
+    demoIssues = r.issues;
     filled(r.proposalId, 'loadSeed.proposalId');
     pendingId = r.proposalId;
   });
@@ -77,7 +82,7 @@ test('demo flow, DEMO_SCRIPT order, through the real resolver', async (t) => {
   let ledger;
   await t.test('0:00 ledger: every row renders health, clause, term, work', async () => {
     ledger = await call('getLedger');
-    assert.equal(ledger.commitments.length, 9);
+    assert.equal(ledger.commitments.length, 7);
     ledger.commitments.forEach(assertLedgerRow);
     assert.ok(ledger.commitments.every((c) => c.isDemo), 'demo rows badged');
     const health = new Set(ledger.commitments.map((c) => c.health));
@@ -90,10 +95,11 @@ test('demo flow, DEMO_SCRIPT order, through the real resolver', async (t) => {
     ledger.drift.forEach(assertDriftCard);
     const rules = new Set(ledger.drift.map((d) => `${d.commitmentId}:${d.rule}`));
     assert.ok(rules.has('demo-3:DATE_BREACHED'), 'signed date passed');
-    assert.ok(rules.has('demo-3:SCOPE_MISSING'), 'deliverable with no linked work');
+    assert.ok(rules.has('demo-3:OWNER_MISSING'), 'no owner on a promise with a date');
     const breach = ledger.drift.find((d) => d.id === 'demo-3:DATE_BREACHED');
     assert.ok(breach.evidence.some((e) => e.field === 'sourceRef' && /MSA Initech/.test(e.value)), 'clause side');
     assert.ok(breach.evidence.some((e) => e.source === 'clock' && e.value > 0), 'observed fact side');
+    assert.equal(breach.explain, `Promised ${fmtDay(breach.evidence.find((e) => e.field === 'dueDate').value)} in MSA Initech §5.4 (demo). That date passed 7 days ago and linked work ${demoIssues.qbr} is still To Do.`);
   });
 
   await t.test('detail modal (selected ledger row): demo-1 fields', async () => {
@@ -106,20 +112,21 @@ test('demo flow, DEMO_SCRIPT order, through the real resolver', async (t) => {
       'getCommitmentDetail drift matches the ledger row (no hourly scan has run yet)');
   });
 
-  await t.test('1:05 issue panel on DEMO-101', async () => {
-    const p = await call('getIssuePanel', { issueKey: 'DEMO-101' });
-    assert.equal(p.issueKey, 'DEMO-101');
+  await t.test('1:05 issue panel on the real SSO issue', async () => {
+    const sso = demoIssues.sso;
+    const p = await call('getIssuePanel', { issueKey: sso });
+    assert.equal(p.issueKey, sso);
     assert.equal(p.rows.length, 1);
     const [{ commitment, health, drift }] = p.rows;
     assert.equal(commitment.id, 'demo-1');
     assert.ok(HEALTH.includes(health));
     assert.ok(drift.length > 0); drift.forEach(assertDriftCard);
     for (const k of ['title', 'accountName']) filled(commitment[k], `panel commitment.${k}`);
-    assert.equal(p.allCommitments.length, 9);
+    assert.equal(p.allCommitments.length, 7);
     p.allCommitments.forEach((c) => { filled(c.id, 'allCommitments.id'); filled(c.title, 'allCommitments.title'); });
     // panel.jsx:36 and :90 show the key Jira passes in view.getContext(); getIssuePanel echoes it
     // without a format check. A demo key shows unchanged, spoof characters show escaped.
-    assert.equal(safeText(p.issueKey), 'DEMO-101');
+    assert.equal(safeText(p.issueKey), sso);
     const P = 'a‮b⁦c‏d · e∙f\u0007g\u0085h\r\ni';
     const ESC = 'a\\u202eb\\u2066c\\u200fd \\u00b7 e\\u2219f\\u0007g\\u0085h  i';
     const s = await call('getIssuePanel', { issueKey: P });
@@ -214,7 +221,7 @@ test('demo flow, DEMO_SCRIPT order, through the real resolver', async (t) => {
 
   await t.test('purge demo: own commitment remains', async () => {
     const r = await call('purgeSeed');
-    assert.equal(r.purged, 9);
+    assert.equal(r.purged, 7);
     const l = await call('getLedger');
     assert.deepEqual(l.commitments.map((c) => c.title), ['Judge promise']);
   });
@@ -222,6 +229,7 @@ test('demo flow, DEMO_SCRIPT order, through the real resolver', async (t) => {
 
 test('approve when the site has no DEMO project: task lands in the first writable project', async () => {
   mem._map.clear();
+  site.created.length = 0;
   site.projects.delete('DEMO');
   try {
     const { proposalId } = await call('loadSeed');

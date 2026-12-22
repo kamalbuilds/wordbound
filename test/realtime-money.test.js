@@ -101,7 +101,8 @@ test('recheck: one comment citing the clause, deduped across repeated edits', as
   assert.equal(first.commented, true);
   assert.equal(r.comments.length, 1);
   assert.match(r.comments[0].text, /MSA 7\.2/);
-  assert.match(r.comments[0].text, /DATE_BREACHED/);
+  assert.match(r.comments[0].text, /Promised 10 Dec in MSA 7\.2\. That date passed 7 days ago and linked work ENG-1 is still in progress\./);
+  assert.doesNotMatch(r.comments[0].text, /DATE_BREACHED|=\{|jira\./, 'a sentence, not machine fields');
   assert.doesNotMatch(r.comments[0].text, /480|\$|USD/, 'commercial terms never go into a Jira comment');
   for (let i = 0; i < 3; i++) assert.equal((await r.run()).commented, false);
   assert.equal(r.comments.length, 1, 'repeated edits do not spam');
@@ -117,11 +118,11 @@ test('recheck: only the NEW finding is announced; cleared then returned is annou
   assert.equal((await r.run()).commented, false, 'healthy: silent');
   r.set('blocked');
   assert.equal((await r.run()).commented, true);
-  assert.match(r.comments[0].text, /DATE_AT_RISK/);
+  assert.match(r.comments[0].text, /Promised 20 Dec in MSA 7\.2\. 2 days left and linked work ENG-1 is blocked\./);
   r.set('cancelled');
   assert.equal((await r.run()).commented, true);
   assert.equal(r.comments.length, 2);
-  assert.match(r.comments[1].text, /STATUS_CONTRADICTION/);
+  assert.match(r.comments[1].text, /Linked work ENG-1 is cancelled\./);
   assert.doesNotMatch(r.comments[1].text, /DATE_AT_RISK/, 'already-announced finding not repeated');
   r.set('in-progress');
   assert.equal((await r.run()).commented, false, 'recovery is silent');
@@ -198,7 +199,7 @@ test('index.issueUpdated: edit -> one Jira comment with the clause, repeats sile
     assert.equal(posts().length, 1);
     const text = JSON.stringify(posts()[0].body);
     assert.match(text, /MSA 7\.2/);
-    assert.match(text, /DATE_AT_RISK/);
+    assert.match(text, /Promised 24 Dec in MSA 7\.2\. 1 day left and linked work ENG-7 is Blocked\./);
     await index.issueUpdated({ issue: { key: 'ENG-7' } });
     await index.issueUpdated({ issue: { key: 'ENG-7' } });
     assert.equal(posts().length, 1, 'repeated edits stay silent');
@@ -216,9 +217,9 @@ test('index.issueUpdated: edit -> one Jira comment with the clause, repeats sile
     const before = (await callAs('judge-1', 'getLedger')).valueAtRisk.USD;
     await callAs('judge-1', 'loadSeed');
     const l = await callAs('judge-1', 'getLedger');
-    // 480000 SSO + 7500 SLA credit + 310000 QBR + 640000 renewal + 275000 region pinning
-    assert.equal(l.valueAtRisk.USD - before, 1712500);
+    // 480000 SSO + 310000 QBR + 640000 Northwind renewal notice
+    assert.equal(l.valueAtRisk.USD - before, 1430000);
     const demo = l.commitments.filter((c) => c.isDemo && c.contractValue);
-    assert.ok(demo.length >= 5 && demo.every((c) => c.isDemo));
+    assert.ok(demo.length >= 4 && demo.every((c) => c.isDemo));
   });
 });

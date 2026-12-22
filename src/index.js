@@ -20,6 +20,7 @@ import { adf, jqlForKeys, mapIssue, planExecution, validIssueKeys } from './core
 import { syncObjects } from './core/graph.js';
 import { CONTRACT_FILE, MAX_CONTRACT_CHARS } from './core/contract.js';
 import { SAMPLE_ACCOUNT, SAMPLE_CONTRACT, SAMPLE_LABEL } from './core/sample-contract.js';
+import { DEMO_WORK, buildSeed, demoDueDate, demoLabel } from './core/seed.js';
 import { GRAPH_OPERATION, GRAPH_QUERY, MAX_COMMITMENTS, MAX_KEYS, issueAri, readGraph, suggestApprover } from './core/approver.js';
 
 // --- KVS adapter -----------------------------------------------------------
@@ -61,8 +62,7 @@ const kv = {
 
 // --- Jira REST -------------------------------------------------------------
 async function fetchWork(commitments, { asApp = false } = {}) {
-  const keys = validIssueKeys(commitments.flatMap((c) => c.linkedWorkKeys || []))
-    .filter((k) => !k.startsWith('DEMO-'));
+  const keys = validIssueKeys(commitments.flatMap((c) => c.linkedWorkKeys || []));
   const jql = jqlForKeys(keys);
   if (!jql) return { workById: new Map(), error: null };
   const client = asApp ? api.asApp() : api.asUser();
@@ -142,14 +142,13 @@ async function findApplied(plan, marker) {
 }
 
 export const NO_WRITABLE_PROJECT = 'No writable Jira project found: Wordbound tried DEMO, then every project you can create issues in. '
-  + 'Nothing was written to Jira and the proposal is still pending. Get Create Issues permission on a project '
-  + '(or create a project with key DEMO), then approve again.';
+  + 'Nothing was written to Jira. Get Create Issues permission on a project '
+  + '(or create a project with key DEMO), then try again.';
 const retryable = (message) => Object.assign(new Error(message), { retryable: true });
 
-// Demo tasks target DEMO (from DEMO-* keys), which a judge's site usually
-// lacks: use DEMO when the approver can create issues there, else the first
-// project (by key) they can. None, or the lookup fails => retryable, since
-// nothing has been written yet.
+// Where the demo's Jira issues are created: the DEMO project when the loader
+// can create issues there, else the first project (by key) they can. None, or
+// the lookup fails => retryable, since nothing has been written yet.
 async function demoProject() {
   for (const search of [
     route`/rest/api/3/project/search?action=create&keys=DEMO&maxResults=1`,
@@ -157,7 +156,7 @@ async function demoProject() {
   ]) {
     const response = await api.asUser().requestJira(search, { headers: { Accept: 'application/json' } });
     if (!response.ok) {
-      throw retryable(`Could not list Jira projects you can create issues in (HTTP ${response.status}). Nothing was written to Jira and the proposal is still pending; approve again to retry.`);
+      throw retryable(`Could not list Jira projects you can create issues in (HTTP ${response.status}). Nothing was written to Jira; try again.`);
     }
     const key = ((await response.json()).values || [])[0]?.key;
     if (key) return key;
@@ -165,8 +164,7 @@ async function demoProject() {
   throw retryable(NO_WRITABLE_PROJECT);
 }
 
-const commentNote = (plan) => `Commented on ${plan.issueKey}`
-  + (plan.instead ? ` in place of ${plan.instead}, which is not on this site or not open to your comments` : '');
+const commentNote = (plan) => `Commented on ${plan.issueKey}`;
 
 // Task, then Story, then the first non-subtask type the approver can create
 // in the project; Jira has no universal default type.
@@ -174,41 +172,15 @@ async function issueType(projectKey) {
   const response = await api.asUser().requestJira(
     route`/rest/api/3/issue/createmeta/${projectKey}/issuetypes?maxResults=200`, { headers: { Accept: 'application/json' } });
   if (!response.ok) {
-    throw retryable(`Could not list issue types in ${projectKey} (HTTP ${response.status}). Nothing was written to Jira and the proposal is still pending; approve again to retry.`);
+    throw retryable(`Could not list issue types in ${projectKey} (HTTP ${response.status}). Nothing was written to Jira; try again.`);
   }
   const data = await response.json();
   const types = (data.issueTypes || data.values || []).filter((t) => !t.subtask);
   const type = types.find((t) => t.name === 'Task') || types.find((t) => t.name === 'Story') || types[0];
   if (!type) {
-    throw retryable(`No usable issue type in ${projectKey}: you can create only sub-tasks there, or none. Nothing was written to Jira and the proposal is still pending; add a standard issue type such as Task to ${projectKey}, then approve again.`);
+    throw retryable(`No usable issue type in ${projectKey}: you can create only sub-tasks there, or none. Nothing was written to Jira; add a standard issue type such as Task to ${projectKey}, then try again.`);
   }
   return type;
-}
-
-async function canComment(issueKey) {
-  const response = await api.asUser().requestJira(
-    route`/rest/api/3/mypermissions?issueKey=${issueKey}&permissions=ADD_COMMENTS`, { headers: { Accept: 'application/json' } });
-  return response.ok && (await response.json()).permissions?.ADD_COMMENTS?.havePermission === true;
-}
-
-export const NO_COMMENT_TARGET = 'No Jira issue to comment on: the demo issue this proposal names is not on this site, '
-  + 'and no demo task Wordbound created is open to your comments. Nothing was written to Jira and the proposal is still pending. '
-  + 'Approve the seeded "Create recovery task" proposal first, then approve this one again.';
-
-// Demo comments target DEMO-* keys a judge's site usually lacks: use the
-// named issue when it exists and the approver may comment, else the newest
-// demo task Wordbound created (from its own receipts). Never someone's
-// unrelated issue. None => retryable, nothing written.
-async function demoCommentTarget(issueKey) {
-  if (await canComment(issueKey)) return issueKey;
-  const created = (await service.listReceipts(null)).reverse()
-    .filter((r) => r.action === 'proposal-approved-executed' && /^jira:[A-Z][A-Z0-9_]*-\d+$/.test(r.resultRef || ''));
-  for (const r of created) {
-    if (!(await kv.get(`commitment:${r.commitmentId}`))?.isDemo) continue;
-    const key = r.resultRef.slice(5);
-    if (key !== issueKey && await canComment(key)) return key;
-  }
-  throw retryable(NO_COMMENT_TARGET);
 }
 
 // Approval executor: runs as the approving user, exact frozen payload only.
@@ -221,17 +193,10 @@ async function jiraExecutor(payload, commitment, approver, { idempotencyKey, res
     return { resultRef: `wordbound:internal:${payload.commitmentId}`, note: plan.note };
   }
   const marker = /^[a-z]+_[a-z0-9]+$/.test(idempotencyKey || '') ? `wordbound-${idempotencyKey}` : null;
-  // Resolved before the resume lookup, so a retry searches the issue the
-  // first run actually commented on.
-  if (plan.kind === 'comment' && commitment?.isDemo) {
-    const target = await demoCommentTarget(plan.issueKey);
-    if (target !== plan.issueKey) Object.assign(plan, { instead: plan.issueKey, issueKey: target });
-  }
   if (marker && resume) {
     const prior = await findApplied(plan, marker);
     if (prior) return prior;
   }
-  if (plan.kind === 'create-issue' && commitment?.isDemo) plan.projectKey = await demoProject();
   const type = plan.kind === 'create-issue' && await issueType(plan.projectKey);
   const body = adf(marker ? `${plan.body}\nRef: ${marker}` : plan.body);
   try {
@@ -272,6 +237,74 @@ async function jiraExecutor(payload, commitment, approver, { idempotencyKey, res
 }
 
 const service = createService({ kv, jiraExecutor });
+
+// The demo's linked work, as real Jira issues on this site. An issue left by
+// an earlier load (found by its wordbound-demo-<slug> label) is reused with
+// whatever the judge has done to it; only missing ones are created.
+const JSON_HEADERS = { 'Content-Type': 'application/json', Accept: 'application/json' };
+async function ensureDemoIssues(now) {
+  const labels = DEMO_WORK.map((w) => demoLabel(w.slug));
+  const search = await api.asUser().requestJira(route`/rest/api/3/search/jql`, {
+    method: 'POST', headers: JSON_HEADERS,
+    body: JSON.stringify({ jql: `labels in (${labels.map((l) => `"${l}"`).join(', ')}) ORDER BY created ASC`, fields: ['labels'], maxResults: 100 }),
+  });
+  if (!search.ok) throw retryable(`Could not look up earlier demo issues (HTTP ${search.status}). Nothing was written to Jira; try again.`);
+  const keys = {};
+  for (const issue of (await search.json()).issues || []) {
+    for (const w of DEMO_WORK) {
+      if (!keys[w.slug] && (issue.fields?.labels || []).includes(demoLabel(w.slug))) keys[w.slug] = issue.key;
+    }
+  }
+  const missing = DEMO_WORK.filter((w) => !keys[w.slug]);
+  if (!missing.length) return { keys, created: [] };
+  const projectKey = await demoProject();
+  const type = await issueType(projectKey);
+  for (const w of missing) {
+    const fields = {
+      project: { key: projectKey }, summary: w.summary, issuetype: { id: type.id }, labels: [demoLabel(w.slug)],
+      description: adf('Linked work for a Wordbound demo obligation. Edit its due date or status and Wordbound re-checks the signed promise it backs.'),
+    };
+    const due = demoDueDate(now, w.slug);
+    let response = await api.asUser().requestJira(route`/rest/api/3/issue`, {
+      method: 'POST', headers: JSON_HEADERS, body: JSON.stringify({ fields: { ...fields, duedate: due } }) });
+    // Some create screens carry no Due date field: create, then set it.
+    const lateDue = !response.ok && response.status === 400;
+    if (lateDue) {
+      response = await api.asUser().requestJira(route`/rest/api/3/issue`, {
+        method: 'POST', headers: JSON_HEADERS, body: JSON.stringify({ fields }) });
+    }
+    if (!response.ok) throw new Error(`Creating demo issue "${w.summary}" failed: HTTP ${response.status}. Issues created before it stay and are reused on the next load.`);
+    keys[w.slug] = (await response.json()).key;
+    if (lateDue) {
+      await api.asUser().requestJira(route`/rest/api/3/issue/${keys[w.slug]}`, {
+        method: 'PUT', headers: JSON_HEADERS, body: JSON.stringify({ fields: { duedate: due } }) });
+    }
+    if (w.done) await transitionToDone(keys[w.slug]);
+  }
+  return { keys, created: missing.map((w) => keys[w.slug]) };
+}
+
+// Best effort: a workflow with no path to a Done status leaves the issue open.
+async function transitionToDone(key) {
+  const list = await api.asUser().requestJira(route`/rest/api/3/issue/${key}/transitions`, { headers: { Accept: 'application/json' } });
+  if (!list.ok) return;
+  const to = ((await list.json()).transitions || []).find((t) => t.to?.statusCategory?.key === 'done');
+  if (to) {
+    await api.asUser().requestJira(route`/rest/api/3/issue/${key}/transitions`, {
+      method: 'POST', headers: JSON_HEADERS, body: JSON.stringify({ transition: { id: to.id } }) });
+  }
+}
+
+// Current facts of the demo issues, read by key (the search index can trail a create).
+async function readIssues(keys) {
+  const workById = new Map();
+  await Promise.all(keys.map(async (key) => {
+    const response = await api.asUser().requestJira(
+      route`/rest/api/3/issue/${key}?fields=summary,status,assignee,duedate`, { headers: { Accept: 'application/json' } });
+    if (response.ok) workById.set(key, mapIssue(await response.json()));
+  }));
+  return workById;
+}
 
 async function fetchGroupIds(accountId) {
   // Jira REST group membership (read:jira-user scope already declared).
@@ -329,7 +362,8 @@ async function ledgerFor(viewer) {
     service.listProposals(viewer), service.listReceipts(viewer),
     service.connectorStatus(viewer), service.lastScan(viewer),
   ]);
-  return { ...scan, proposals, receipts, connector, lastScan };
+  // The stored scan counts rows from an earlier hour; every number shown beside the queue is the live one.
+  return { ...scan, proposals, receipts, connector, lastScan: lastScan && { ...lastScan, openDrift: scan.drift.length } };
 }
 
 // --- UI resolvers ----------------------------------------------------------
@@ -346,11 +380,11 @@ const resolver = new Resolver();
 export const UNLICENSED = 'Wordbound is read-only on this site because its license is not active. '
   + 'A site admin can subscribe to Wordbound in Atlassian Administration, then try again.';
 const unlicensed = (context) => context?.license != null && context.license.active !== true;
-const WRITES = new Set(['createCommitment', 'linkCommitment', 'importCommitments', 'loadSeed', 'purgeSeed',
+const WRITES = new Set(['createCommitment', 'linkCommitment', 'importCommitments', 'loadSeed', 'purgeSeed', 'removeCommitment',
   'generateProposal', 'approveProposal', 'rejectProposal',
   'extractContract', 'confirmContractDraft', 'discardContractDraft', 'syncGraph']);
 // Writes that can change what the connector shows: re-sync after they succeed.
-const GRAPH_SYNCED = new Set(['createCommitment', 'linkCommitment', 'importCommitments', 'loadSeed', 'purgeSeed',
+const GRAPH_SYNCED = new Set(['createCommitment', 'linkCommitment', 'importCommitments', 'loadSeed', 'purgeSeed', 'removeCommitment',
   'confirmContractDraft', 'approveProposal']);
 const defineResolver = resolver.define.bind(resolver);
 resolver.define = (name, fn) => defineResolver(name, !WRITES.has(name) ? fn : async (req) => {
@@ -459,7 +493,20 @@ resolver.define('confirmContractDraft', async ({ payload, context }) => {
 resolver.define('discardContractDraft', async ({ payload, context }) =>
   service.discardContractDraft({ draftId: payload?.draftId }, await viewerFromContext(context)));
 
-resolver.define('loadSeed', async ({ context }) => service.loadSeed(await viewerFromContext(context)));
+resolver.define('loadSeed', async ({ context }) => {
+  const viewer = await viewerFromContext(context);
+  const now = new Date();
+  try {
+    const { keys, created } = await ensureDemoIssues(now);
+    const seed = buildSeed(now, keys, viewer.accountId);
+    const result = await service.loadSeed(viewer, seed, await readIssues(Object.values(keys)));
+    return { ...result, issues: keys, createdIssues: created };
+  } catch (e) {
+    return { ok: false, errors: [e.message], ...(e.retryable ? { retryable: true } : {}) };
+  }
+});
+resolver.define('removeCommitment', async ({ payload, context }) =>
+  service.removeCommitment(payload?.commitmentId, await viewerFromContext(context)));
 resolver.define('purgeSeed', async ({ context }) => service.purgeSeed(await viewerFromContext(context)));
 
 resolver.define('syncGraph', async ({ context }) => {
@@ -613,7 +660,7 @@ export async function listDrift(args = {}, context) {
     note: 'Deterministic verdicts; every event cites its signed clause. Proposals require human approval.',
     drift: drift.map((d) => ({
       rule: d.rule, severity: d.severity, commitmentId: d.commitmentId,
-      accountId: d.accountId, title: d.title, evidence: d.evidence,
+      accountId: d.accountId, title: d.title, explain: d.explain, evidence: d.evidence,
       proposedAction: d.proposedAction, valueAtRisk: d.valueAtRisk,
     })),
   };

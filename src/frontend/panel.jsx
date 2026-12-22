@@ -8,7 +8,7 @@ import ForgeReconciler, {
   Form, FormSection, FormFooter, Label, Textfield, useForm,
 } from '@forge/react';
 import { invoke, view } from '@forge/bridge';
-import { evidenceLine, safeText } from './receipt-detail.js';
+import { explainLine, safeText } from './receipt-detail.js';
 import { ContractImport } from './contract-import.jsx';
 
 const HEALTH = {
@@ -114,7 +114,7 @@ const App = () => {
               <SectionMessage key={d.id} appearance={d.severity === 'low' ? 'info' : 'warning'}>
                 <Text>{d.rule}: {safeText(d.proposedAction.summary)}</Text>
                 <Text>
-                  Evidence: {evidenceLine(d)}
+                  {explainLine(d)}
                 </Text>
               </SectionMessage>
             ))}

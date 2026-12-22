@@ -166,7 +166,7 @@ test('readGraph: missing scope is empty rows, not an error', () => {
 
 test('approverLine: every state renders text, source always named', () => {
   assert.match(approverLine(undefined), /Looking up/);
-  assert.match(approverLine({ status: 'UNKNOWN', reason: 'None visible' }), /UNKNOWN.*None visible/);
+  assert.match(approverLine({ status: 'UNKNOWN', reason: 'None visible' }), /No approver suggested yet.*None visible/);
   const line = approverLine({ status: 'SUGGESTED', source: 'jira-rest', approver: { accountId: 'x', name: 'Ruby Rest' }, reason: 'assignee of 2 linked issues', note: 'used Jira REST' });
   assert.match(line, /Ruby Rest.*assignee of 2 linked issues.*Jira REST/);
   assert.match(approverLine({ status: 'SUGGESTED', source: 'teamwork-graph', approver: { accountId: 'x', name: null }, reason: 'r' }), /x.*Teamwork Graph/);

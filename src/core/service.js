@@ -10,10 +10,9 @@
 //   With resume, the executor must look for its own earlier apply first.
 //   An error with .retryable = true means nothing was written: the proposal
 //   goes back to pending with no receipt.)
-import { evaluateCommitments, summarizeValueAtRisk } from '../drift/engine.js';
+import { evaluateCommitments, machineEvidence, summarizeValueAtRisk } from '../drift/engine.js';
 import { hashObject, randomToken, sha256 } from './hash.js';
 import { isVisible, normalizeCommitment, parseImport } from './validate.js';
-import { buildSeed } from './seed.js';
 import { buildGraphObjects } from './graph.js';
 import { MAX_CANDIDATES, MAX_CONTRACT_CHARS, extractCandidates, noticeByDate, toIso } from './contract.js';
 import { validIssueKeys } from './jira.js';
@@ -48,7 +47,7 @@ const DECISION_STATE = {
 let fallbackSeq = 0;
 
 // Rules a work-item edit can newly cause; only these are announced on the issue.
-const COMMENTABLE = new Set(['DATE_BREACHED', 'DATE_AT_RISK', 'SLA_FORECAST_BREACH', 'STATUS_CONTRADICTION']);
+const COMMENTABLE = new Set(['DATE_BREACHED', 'DATE_AT_RISK', 'WORK_DUE_AFTER_PROMISE', 'SLA_FORECAST_BREACH', 'STATUS_CONTRADICTION']);
 const findingSig = (d) => `${d.rule}:${d.severity}`;
 
 export function healthFor(commitment, driftForCommitment, { workFetchError = false } = {}) {
@@ -108,18 +107,30 @@ export function createService({ kv, now = () => new Date(), idGen, jiraExecutor 
       .find((r) => r.proposalId === proposalId && DECISION_STATE[r.action]);
   }
 
-  // Demo work facts fill DEMO-* keys only when real facts are absent; keys
-  // with no fact at all become 'unknown', never a fabricated verdict.
-  async function mergeWork(commitments, workById) {
-    const demoWork = (await kv.get('meta:demoWork')) || [];
-    const merged = new Map(demoWork.map((w) => [w.key, { ...w, isDemoFact: true }]));
-    for (const [k, v] of workById) merged.set(k, v); // real facts win
+  // Keys with no fact at all become 'unknown', never a fabricated verdict.
+  function mergeWork(commitments, workById) {
+    const merged = new Map(workById);
     for (const c of commitments) {
       for (const key of c.linkedWorkKeys || []) {
         if (!merged.has(key)) merged.set(key, { key, statusCategory: 'unknown' });
       }
     }
     return merged;
+  }
+
+  async function dropCommitment(c) {
+    await kv.delete(`commitment:${c.id}`);
+    for (const d of await kv.queryPrefix('drift:')) {
+      if (d.value.commitmentId === c.id) await kv.delete(d.key);
+    }
+    for (const row of await kv.queryPrefix('rt:')) {
+      if (row.key.endsWith(`:${c.id}`)) await kv.delete(row.key);
+    }
+    for (const p of await kv.queryPrefix('proposal:')) {
+      if (p.value.commitmentId !== c.id) continue;
+      await kv.delete(p.key);
+      if (await kv.get(`proposal-open:${p.value.payloadHash}`) === p.value.id) await kv.delete(`proposal-open:${p.value.payloadHash}`);
+    }
   }
 
   const service = {
@@ -276,16 +287,21 @@ export function createService({ kv, now = () => new Date(), idGen, jiraExecutor 
       return { ok: errors.length === 0, dryRun, created, errors };
     },
 
-    async loadSeed(viewer) {
-      const { commitments, demoWork } = buildSeed(now());
+    // seed: buildSeed() output, whose commitments link to real Jira issues.
+    // workById: those issues' current facts, read by the caller.
+    async loadSeed(viewer, seed, workById = new Map()) {
+      const { commitments } = seed;
+      // A demo commitment an earlier seed had and this one lacks is removed,
+      // so a reload leaves exactly the current set.
+      for (const old of (await allCommitments()).filter((c) => c.isDemo && !commitments.some((c2) => c2.id === c.id))) {
+        await dropCommitment(old);
+      }
       for (const c of commitments) await kv.set(`commitment:${c.id}`, c);
-      await kv.set('meta:demoWork', demoWork);
       await appendReceipt({ action: 'demo-seed-loaded', commitmentId: null, accountId: null,
         actor: viewer?.accountId || 'system',
-        detail: `${commitments.length} labelled fictional demo commitments (relative dates)` });
+        detail: `${commitments.length} labelled fictional demo commitments (relative dates) linked to Jira ${[...new Set(commitments.flatMap((c) => c.linkedWorkKeys))].join(', ')}` });
       // One pending agent proposal so the Approval Inbox is demonstrable.
-      const drift = evaluateCommitments(commitments,
-        new Map(demoWork.map((w) => [w.key, w])), now());
+      const drift = evaluateCommitments(commitments, mergeWork(commitments, workById), now());
       const first = drift.find((d) => d.commitmentId === 'demo-1') || drift[0];
       let proposal = null;
       if (first) {
@@ -308,19 +324,22 @@ export function createService({ kv, now = () => new Date(), idGen, jiraExecutor 
 
     async purgeSeed(viewer) {
       const demo = (await allCommitments()).filter((c) => c.isDemo);
-      for (const c of demo) {
-        await kv.delete(`commitment:${c.id}`);
-        for (const d of await kv.queryPrefix('drift:')) {
-          if (d.value.commitmentId === c.id) await kv.delete(d.key);
-        }
-      }
-      for (const row of await kv.queryPrefix('rt:')) {
-        if (demo.some((c) => row.key.endsWith(`:${c.id}`))) await kv.delete(row.key);
-      }
-      await kv.delete('meta:demoWork');
+      for (const c of demo) await dropCommitment(c);
       await appendReceipt({ action: 'demo-seed-purged', commitmentId: null, accountId: null,
         actor: viewer?.accountId || 'system', detail: `${demo.length} demo commitments removed` });
       return { ok: true, purged: demo.length };
+    },
+
+    // Removes one commitment and everything derived from it (drift, realtime
+    // state, proposals). Receipts stay: the audit chain is append-only, and a
+    // commitment-removed receipt records who removed it.
+    async removeCommitment(id, viewer) {
+      const c = await getRaw(id);
+      if (!c || !isVisible(c, viewer)) return { ok: false, errors: ['not found or no access'] };
+      await dropCommitment(c);
+      await appendReceipt({ action: 'commitment-removed', commitmentId: c.id, accountId: c.accountId,
+        actor: viewer?.accountId || 'system', detail: c.title });
+      return { ok: true };
     },
 
     /**
@@ -332,7 +351,7 @@ export function createService({ kv, now = () => new Date(), idGen, jiraExecutor 
      */
     async scan({ viewer = null, workById = new Map(), workFetchError = null, persist = true } = {}) {
       const commitments = await service.listCommitments(viewer);
-      const drift = evaluateCommitments(commitments, await mergeWork(commitments, workById), now());
+      const drift = evaluateCommitments(commitments, mergeWork(commitments, workById), now());
       if (persist && !viewer) {
         // Only the system scan rewrites the stored drift set, so a viewer
         // with restricted visibility can never delete others' drift.
@@ -408,8 +427,7 @@ export function createService({ kv, now = () => new Date(), idGen, jiraExecutor 
       for (const s of states) await kv.set(s.stateKey, s.next);
       if (!announce.length) return { checked: linked.length, commented: false };
       const lines = ['Wordbound: signed obligation drift on this work item.', ...announce.map(({ c, d }) =>
-        `${c.title} (${c.accountName || c.accountId}) [${d.rule}, ${d.severity}]: ${d.proposedAction.summary} `
-        + (c.source?.ref ? `Signed source: ${c.source.type} ${c.source.ref}.` : 'Signed source: unverified (no clause reference recorded).'))];
+        `${c.title} (${c.accountName || c.accountId}), ${d.severity}: ${d.explain} ${d.proposedAction.summary}`)];
       try {
         await postComment(key, lines.join('\n'));
       } catch (e) {
@@ -468,7 +486,8 @@ export function createService({ kv, now = () => new Date(), idGen, jiraExecutor 
         await kv.delete(openKey);
       }
       await appendReceipt({ action: 'proposal-created', commitmentId, accountId: c.accountId,
-        proposalId: proposal.id, actor: proposal.proposedBy, detail: payload.actionType });
+        proposalId: proposal.id, actor: proposal.proposedBy,
+        detail: storedDrift ? `${payload.actionType} (${storedDrift.rule}): ${machineEvidence(storedDrift.evidence)}` : payload.actionType });
       return { ok: true, proposal };
     },
 

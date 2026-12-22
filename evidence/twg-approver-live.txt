@@ -1,0 +1,14 @@
+Live read 2026-12-22 on one-atlas-d4p4w.atlassian.net, Wordbound Obligations, At-Risk Queue tab, after deploy with persisted customQuery (app variable WORDBOUND_TWG_QUERY_KEY set).
+A line says "Source: Teamwork Graph" only when the graph query returned people (otherwise "Jira REST" plus a note).
+
+Suggested approver: UNKNOWN. None of the linked Jira issues is visible to you on this site.
+Suggested approver: UNKNOWN. No Jira work is linked to this obligation, so Wordbound cannot tell who delivers it.
+Suggested approver: Mitch Davis (project lead of PLAT). Source: Teamwork Graph
+Suggested approver: Mitch Davis (project lead of PLAT). Source: Teamwork Graph
+Suggested approver: Alana Grant (project lead of CLSD). Source: Teamwork Graph
+Suggested approver: UNKNOWN. None of the linked Jira issues is visible to you on this site.
+Suggested approver: UNKNOWN. No Jira work is linked to this obligation, so Wordbound cannot tell who delivers it.
+Suggested approver: UNKNOWN. No Jira work is linked to this obligation, so Wordbound cannot tell who delivers it.
+Suggested approver: UNKNOWN. None of the linked Jira issues is visible to you on this site.
+Suggested approver: UNKNOWN. None of the linked Jira issues is visible to you on this site.
+Suggested approver: UNKNOWN. None of the linked Jira issues is visible to you on this site.

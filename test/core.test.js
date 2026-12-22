@@ -4,6 +4,7 @@ import { createMemoryKv, createService, healthFor } from '../src/core/service.js
 import { sha256, hashObject } from '../src/core/hash.js';
 import { parseCsv, parseImport, normalizeCommitment } from '../src/core/validate.js';
 import { buildSeed } from '../src/core/seed.js';
+import { demoKeys, demoWork, loadDemo } from './demo.js';
 import { sanitizeForGraph, buildGraphObjects, batches, graphObjectErrors, syncObjects } from '../src/core/graph.js';
 import { jqlForKeys, mapIssue, planExecution } from '../src/core/jira.js';
 import { evaluateCommitments } from '../src/drift/engine.js';
@@ -59,13 +60,12 @@ test('visibility wall: grouped commitments hidden from lists, detail, counts', a
 
 test('seed: relative dates fire expected rules, labelled demo, purge works', async () => {
   const svc = makeService();
-  const loaded = await svc.loadSeed(judge);
-  assert.equal(loaded.loaded, 9);
+  const loaded = await loadDemo(svc, judge, NOW);
+  assert.equal(loaded.loaded, 7);
   assert.ok(loaded.proposalId, 'pending demo proposal created');
-  const scan = await svc.scan({ viewer: judge });
+  const scan = await svc.scan({ viewer: judge, workById: demoWork(NOW) });
   const rules = new Set(scan.drift.map((d) => d.rule));
-  for (const r of ['DATE_AT_RISK', 'SLA_FORECAST_BREACH', 'DATE_BREACHED', 'SCOPE_MISSING',
-    'OWNER_MISSING', 'NOTICE_WINDOW', 'UNVERIFIED_SOURCE', 'STATUS_CONTRADICTION']) {
+  for (const r of ['DATE_AT_RISK', 'DATE_BREACHED', 'OWNER_MISSING', 'NOTICE_WINDOW', 'UNVERIFIED_SOURCE']) {
     assert.ok(rules.has(r), `seed should fire ${r}`);
   }
   const byId = Object.fromEntries(scan.commitments.map((c) => [c.id, c]));
@@ -76,14 +76,14 @@ test('seed: relative dates fire expected rules, labelled demo, purge works', asy
   assert.equal(pending.length, 1);
   assert.equal(pending[0].proposedBy, 'wordbound-agent');
   const purged = await svc.purgeSeed(judge);
-  assert.equal(purged.purged, 9);
+  assert.equal(purged.purged, 7);
   assert.equal((await svc.listCommitments(judge)).length, 0);
 });
 
 test('seed dates are relative to load day (January judging safe)', () => {
-  const jan = buildSeed(new Date('2027-01-20T00:00:00Z'));
-  const drift = evaluateCommitments(jan.commitments,
-    new Map(jan.demoWork.map((w) => [w.key, w])), new Date('2027-01-20T00:00:00Z'));
+  const day = new Date('2027-01-20T00:00:00Z');
+  const jan = buildSeed(day, demoKeys, 'judge-1');
+  const drift = evaluateCommitments(jan.commitments, demoWork(day), day);
   assert.ok(drift.some((d) => d.rule === 'DATE_BREACHED'));
   assert.ok(drift.some((d) => d.rule === 'DATE_AT_RISK'));
 });
@@ -94,7 +94,7 @@ test('approval flow: frozen payload, receipt chain, single decision', async () =
     executed.push(payload);
     return { resultRef: 'jira:ENG-99', note: 'created' };
   } });
-  await svc.loadSeed(judge);
+  await loadDemo(svc, judge, NOW);
   const [proposal] = await svc.listProposals(judge, 'pending');
   const result = await svc.decideProposal({ proposalId: proposal.id, approver: judge, decision: 'approve' });
   assert.equal(result.ok, true);
@@ -131,7 +131,7 @@ test('proposer cannot approve own proposal; rejection is receipted', async () =>
 
 test('executor failure still receipts and marks proposal failed', async () => {
   const svc = makeService({ jiraExecutor: async () => { throw new Error('Jira HTTP 403'); } });
-  await svc.loadSeed(judge);
+  await loadDemo(svc, judge, NOW);
   const [proposal] = await svc.listProposals(judge, 'pending');
   const result = await svc.decideProposal({ proposalId: proposal.id, approver: judge, decision: 'approve' });
   assert.equal(result.ok, false);
@@ -143,7 +143,7 @@ test('executor failure still receipts and marks proposal failed', async () => {
 test('receipt chain tamper detection', async () => {
   const kv = createMemoryKv();
   const svc = createService({ kv, now: () => NOW });
-  await svc.loadSeed(judge);
+  await loadDemo(svc, judge, NOW);
   assert.equal((await svc.verifyReceiptChain()).ok, true);
   const rows = await kv.queryPrefix('receipt:');
   const victim = rows[0];
@@ -261,10 +261,10 @@ test('execution planning: create-task, comment, internal fallback', () => {
 test('system scan persists drift and cleans stale events', async () => {
   const kv = createMemoryKv();
   const svc = createService({ kv, now: () => NOW });
-  await svc.loadSeed(judge);
-  const scan = await svc.scan({ viewer: null });
-  assert.ok(scan.drift.length >= 8);
-  assert.ok((await kv.queryPrefix('drift:')).length >= 8);
+  await loadDemo(svc, judge, NOW);
+  const scan = await svc.scan({ viewer: null, workById: demoWork(NOW) });
+  assert.ok(scan.drift.length >= 5);
+  assert.ok((await kv.queryPrefix('drift:')).length >= 5);
   await svc.purgeSeed(judge);
   const rescan = await svc.scan({ viewer: null });
   assert.equal(rescan.drift.length, 0);
@@ -297,7 +297,7 @@ test('receipt Detail never shows undefined, null, [object Object] or a blank cel
   const other = { accountId: 'approver-2', groupIds: [], roles: [] };
   for (const thrown of ['socket hang up', { code: 500 }]) {
     const svc = makeService({ jiraExecutor: async () => { throw thrown; } });
-    await svc.loadSeed(judge);
+    await loadDemo(svc, judge, NOW);
     const [proposal] = await svc.listProposals(judge, 'pending');
     const r = await svc.decideProposal({ proposalId: proposal.id, approver: judge, decision: 'approve' });
     assert.equal(r.receipt.action, 'proposal-approved-failed');
@@ -346,9 +346,9 @@ test('typed bidi, control and separator characters cannot reorder or split the D
 test('display escaping leaves every seed Detail and evidence line byte-identical', async () => {
   const { receiptDetail, evidenceLine } = await import('../src/frontend/receipt-detail.js');
   const svc = makeService();
-  await svc.loadSeed(judge);
-  const { drift, commitments } = await svc.scan({ viewer: judge });
-  assert.equal(drift.length, 8);
+  await loadDemo(svc, judge, NOW);
+  const { drift, commitments } = await svc.scan({ viewer: judge, workById: demoWork(NOW) });
+  assert.equal(drift.length, 5);
   for (const d of drift) {
     assert.equal(evidenceLine(d), d.evidence.map((e) => `${e.source}.${e.field}=${JSON.stringify(e.value)}`).join(' · '));
   }
@@ -371,8 +371,9 @@ test('every evidence line and clause ref in the UI goes through the display esca
     assert.ok(!/JSON\.stringify\(e\.value\)/.test(src), `${f} formats evidence inline`);
     assert.ok(!/\$\{[^}]*source\.ref\}|\$\{p\.payload\.clauseRef\}/.test(src), `${f} renders a raw clause ref`);
   }
-  assert.equal((read('global.jsx').match(/evidenceLine\(d\)/g) || []).length, 2);
-  assert.equal((read('panel.jsx').match(/evidenceLine\(d\)/g) || []).length, 1);
+  assert.equal((read('global.jsx').match(/explainLine\(d\)/g) || []).length, 2);
+  assert.equal((read('panel.jsx').match(/explainLine\(d\)/g) || []).length, 1);
+  assert.ok(!/evidenceLine/.test(read('global.jsx') + read('panel.jsx')), 'machine evidence stays out of the cards');
 });
 
 // Fields a user (or the Rovo agent) types that the UI shows: titles, account
@@ -417,14 +418,14 @@ test('typed spoof characters in titles, accounts, owner, excerpt, SLA metric, su
 test('display escaping leaves every seed title, account, owner, excerpt, SLA metric, summary and rationale byte-identical', async () => {
   const { safeText } = await import('../src/frontend/receipt-detail.js');
   const svc = makeService();
-  await svc.loadSeed(judge);
-  const { drift, commitments } = await svc.scan({ viewer: judge });
-  assert.equal(drift.length, 8);
+  await loadDemo(svc, judge, NOW);
+  const { drift, commitments } = await svc.scan({ viewer: judge, workById: demoWork(NOW) });
+  assert.equal(drift.length, 5);
   const [pending] = await svc.listProposals(judge, 'pending');
   await svc.decideProposal({ proposalId: pending.id, approver: { accountId: 'approver-2', groupIds: [], roles: [] }, decision: 'reject', comment: 'no' });
   const proposals = await svc.listProposals(judge);
   const fields = typedFields({ commitments, drift, proposals });
-  assert.equal(fields.length, 56);
+  assert.equal(fields.length, 41);
   assert.ok(fields.some((v) => v.includes('§')) && fields.some((v) => v.includes(': ')));
   for (const v of fields) assert.equal(safeText(v), v);
 });
@@ -520,7 +521,7 @@ test('typed or Jira-supplied spoof characters in error, import, Jira, approval, 
 test('display escaping leaves every seed and demo message byte-identical', async () => {
   const { safeText } = await import('../src/frontend/receipt-detail.js');
   const svc = makeService();
-  await svc.loadSeed(judge);
+  await loadDemo(svc, judge, NOW);
   const [pending] = await svc.listProposals(judge, 'pending');
   const self = await svc.decideProposal({ proposalId: pending.id, approver: { accountId: pending.proposedBy, groupIds: [], roles: [] }, decision: 'approve' });
   const ok = await svc.decideProposal({ proposalId: pending.id, approver: judge, decision: 'approve' });
@@ -546,9 +547,9 @@ test('display escaping leaves every seed and demo message byte-identical', async
     await svc.prepareConnectorIngest(id, { appUrl: 'https://x.atlassian.net/jira/apps/a/e' });
     assert.equal(safeText((await svc.connectorStatus(judge)).connectionId), id);
   }
-  const { commitments, demoWork } = buildSeed(NOW);
-  const keys = [...commitments.flatMap((c) => c.linkedWorkKeys), ...demoWork.map((w) => w.key)];
-  assert.equal(keys.length, 15);
+  const { commitments } = buildSeed(NOW, demoKeys, 'judge-1');
+  const keys = [...commitments.flatMap((c) => c.linkedWorkKeys), ...[...demoWork(NOW).keys()]];
+  assert.equal(keys.length, 14);
   for (const k of [...keys, 'this issue', '']) assert.equal(safeText(k), k);
 });
 

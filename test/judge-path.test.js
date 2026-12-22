@@ -51,12 +51,12 @@ test('seed determinism: every simulated judging day yields visible drift + exact
 
         const loaded = await call('loadSeed');
         assert.equal(loaded.ok, true);
-        assert.equal(loaded.loaded, 9);
+        assert.equal(loaded.loaded, 7);
         assert.ok(loaded.proposalId, 'seeded proposal id');
 
         let l = await call('getLedger');
         assertSaneLedger(l, nowMs);
-        assert.equal(l.commitments.length, 9);
+        assert.equal(l.commitments.length, 7);
         assert.ok(l.commitments.every((c) => c.isDemo));
         const visible = l.drift.filter((d) => d.severity !== 'low');
         assert.ok(visible.length >= 1, 'at least one at-risk/breached card');
@@ -71,7 +71,7 @@ test('seed determinism: every simulated judging day yields visible drift + exact
           const again = await call('loadSeed');
           assert.equal(again.proposalId, loaded.proposalId, `second Load (+${later / 1000}s) reuses the open proposal`);
           l = await call('getLedger');
-          assert.equal(l.commitments.length, 9);
+          assert.equal(l.commitments.length, 7);
           pending = l.proposals.filter((p) => p.state === 'pending');
           assert.equal(pending.length, 1, 'still exactly one pending proposal');
         }
@@ -161,10 +161,11 @@ test('purge isolation: demo rows go, every judge-created row stays', async () =>
   const judgeReceipts = before.receipts.filter((r) => judgeIds.includes(r.commitmentId)).map((r) => r.seq);
 
   const purged = await call('purgeSeed');
-  assert.equal(purged.purged, 9);
+  assert.equal(purged.purged, 7);
   const after = await call('getLedger');
   assert.deepEqual(after.commitments.map((c) => c.id).sort(), judgeIds, 'only judge rows remain');
   assert.ok(after.commitments.every((c) => !c.isDemo));
+  assert.ok(after.proposals.every((p) => !p.isDemo), 'demo proposals are purged with their commitments');
   assert.ok(after.drift.every((d) => judgeIds.includes(d.commitmentId)), 'no demo drift left');
   assert.ok(after.drift.some((d) => d.commitmentId === own.commitment.id), 'judge drift still live');
   assert.ok(after.proposals.some((p) => p.id === ownProp.proposal.id && p.state === 'pending'), 'judge proposal kept');
@@ -172,10 +173,10 @@ test('purge isolation: demo rows go, every judge-created row stays', async () =>
   assert.equal(await mem.get('meta:demoWork'), undefined);
   assert.equal((await call('verifyReceipts')).ok, true);
 
-  // Load again after purge: 9 demo rows back, one pending demo proposal, judge rows intact.
+  // Load again after purge: 7 demo rows back, one pending demo proposal, judge rows intact.
   const reload = await call('loadSeed');
   const l = await call('getLedger');
-  assert.equal(l.commitments.filter((c) => c.isDemo).length, 9);
+  assert.equal(l.commitments.filter((c) => c.isDemo).length, 7);
   assert.equal(l.commitments.filter((c) => !c.isDemo).length, 3);
   assert.deepEqual(l.proposals.filter((p) => p.state === 'pending' && p.isDemo).map((p) => p.id), [reload.proposalId]);
 });
@@ -215,7 +216,7 @@ test('error states: Jira search 403/404 and a viewer with no accountId', async (
       assert.match(l.workFetchError, new RegExp(`HTTP ${status}`), 'banner text names the HTTP status');
       assert.doesNotMatch(JSON.stringify(l), /Walled Secret|Zeta|ENG-77/, 'no walled data on the error path');
       assert.equal(l.commitments.find((c) => c.id === own.commitment.id).health, 'unknown', 'UNKNOWN, not a guessed verdict');
-      assert.ok(l.drift.some((d) => d.id === 'demo-1:DATE_AT_RISK'), 'demo drift still shows (DEMO-* never fetched)');
+      assert.equal(l.commitments.find((c) => c.id === 'demo-1').health, 'unknown', 'demo rows go unknown too, never a guessed verdict');
       const panel = await call('getIssuePanel', { issueKey: 'ENG-7' });
       assert.match(panel.workFetchError, new RegExp(`HTTP ${status}`));
       assert.equal(panel.rows.length, 1);

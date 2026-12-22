@@ -16,7 +16,7 @@ import ForgeReconciler, {
   Modal, ModalBody, ModalFooter, ModalHeader, ModalTitle, ModalTransition,
 } from '@forge/react';
 import { invoke } from '@forge/bridge';
-import { receiptDetail, evidenceLine, approverLine, safeText, totalsLine, driftMoneyLine } from './receipt-detail.js';
+import { receiptDetail, explainLine, approverLine, safeText, totalsLine, driftMoneyLine } from './receipt-detail.js';
 import { ContractImport } from './contract-import.jsx';
 
 const HEALTH = {
@@ -193,7 +193,7 @@ const App = () => {
       <Text>
         We start from what you signed, not what someone said. Drift verdicts are deterministic
         and cite the clause; corrections need human approval and leave an audit receipt.
-        {data.lastScan ? ` Last hourly scan: ${data.lastScan.at} (${data.lastScan.openDrift} open drift).` : ''}
+        {data.lastScan ? ` Last hourly scan: ${data.lastScan.at} (${data.drift.length} open drift now).` : ''}
       </Text>
       <Box xcss={card}>
         <Stack space="space.050">
@@ -289,7 +289,7 @@ const App = () => {
                 <Text>{safeText(d.proposedAction.summary)}</Text>
                 {driftMoneyLine(d) ? <Text>{driftMoneyLine(d)}</Text> : null}
                 <Text>
-                  Evidence: {evidenceLine(d)}
+                  {explainLine(d)}
                 </Text>
                 <Text>{approverLine(approvers[d.commitmentId])}</Text>
                 <Inline>
@@ -483,11 +483,15 @@ const App = () => {
                 : selected.drift.map((d) => (
                   <SectionMessage key={d.id} appearance={d.severity === 'low' ? 'info' : 'warning'}>
                     <Text>{d.rule} ({d.severity}): {safeText(d.proposedAction.summary)}</Text>
-                    <Text>Evidence: {evidenceLine(d)}</Text>
+                    <Text>{explainLine(d)}</Text>
                   </SectionMessage>
                 ))}
             </ModalBody>
             <ModalFooter>
+              <Button isDisabled={busy} onClick={() => act(
+                () => invoke('removeCommitment', { commitmentId: selected.id }),
+                () => { setSelected(null); return 'Commitment removed from the ledger. Its receipts stay in the audit trail.'; },
+              )}>Remove commitment</Button>
               <Button onClick={() => setSelected(null)}>Close</Button>
             </ModalFooter>
           </Modal>

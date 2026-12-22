@@ -53,6 +53,10 @@ export const site = { baseUrl: 'https://wordbound-test.atlassian.net', attachmen
 const TASK = { id: '10001', name: 'Task', subtask: false };
 const typesOf = (p) => site.issueTypes.get(p) || [TASK];
 const exists = (k) => site.issues.has(k) || site.created.some((i) => i.key === k);
+const DONE = { name: 'Done', statusCategory: { key: 'done' } };
+// A created issue as Jira REST returns it: fields echo the create body, status starts To Do.
+const rest = (i) => ({ key: i.key, fields: { ...i.fields, labels: i.labels, issuetype: { name: i.type }, status: i.status || { name: 'To Do', statusCategory: { key: 'new' } }, assignee: null } });
+const lookup = (k) => site.created.find((i) => i.key === k) || (site.issues.has(k) ? { fields: site.issues.get(k).fields } : null);
 export const jiraWrites = () => site.calls.filter((c) => c.method === 'POST' && c.url !== '/rest/api/3/search/jql');
 const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 async function requestJira(r, opts = {}) {
@@ -64,10 +68,13 @@ async function requestJira(r, opts = {}) {
   }
   if (url === '/rest/api/3/search/jql') {
     if (site.searchStatus) return json(site.searchStatus, {});
-    const label = /labels = "([^"]+)"/.exec(JSON.parse(opts.body).jql)?.[1];
-    if (label) return json(200, { issues: site.created.filter((i) => i.labels.includes(label)).map(({ key, type }) => ({ key, fields: { issuetype: { name: type } } })) });
+    const wanted = /labels (?:=|in) (\(.*?\)|"[^"]+")/.exec(JSON.parse(opts.body).jql)?.[1];
+    if (wanted) {
+      const labels = [...wanted.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+      return json(200, { issues: site.created.filter((i) => i.labels.some((l) => labels.includes(l))).map(rest) });
+    }
     const keys = [...JSON.parse(opts.body).jql.matchAll(/"([A-Z][A-Z0-9_]*-\d+)"/g)].map((m) => m[1]);
-    return json(200, { issues: keys.filter((k) => site.issues.has(k)).map((k) => site.issues.get(k)) });
+    return json(200, { issues: keys.filter(exists).map((k) => site.issues.get(k) || rest(site.created.find((i) => i.key === k))) });
   }
   if (url.startsWith('/rest/api/3/project/search')) {
     const q = new URLSearchParams(url.split('?')[1]);
@@ -110,7 +117,19 @@ async function requestJira(r, opts = {}) {
   if (commentKey && !exists(commentKey)) return json(404, { errorMessages: ['Issue does not exist or you do not have permission to see it.'] });
   if (commentKey && method === 'GET') return json(200, { comments: site.comments.get(commentKey) || [] });
   const issueKey = /^\/rest\/api\/3\/issue\/([A-Z0-9_]+-\d+)\?/.exec(url)?.[1];
-  if (issueKey && method === 'GET') return site.issues.has(issueKey) ? json(200, site.issues.get(issueKey)) : json(404, {});
+  if (issueKey && method === 'GET') {
+    const made = site.created.find((i) => i.key === issueKey);
+    return site.issues.has(issueKey) ? json(200, site.issues.get(issueKey)) : made ? json(200, rest(made)) : json(404, {});
+  }
+  const bare = /^\/rest\/api\/3\/issue\/([A-Z0-9_]+-\d+)$/.exec(url)?.[1];
+  if (bare && method === 'PUT') {
+    const t = lookup(bare);
+    if (!t) return json(404, {});
+    Object.assign(t.fields, JSON.parse(opts.body).fields);
+    return new Response(null, { status: 204 });
+  }
+  const moveKey = /^\/rest\/api\/3\/issue\/([A-Z0-9_]+-\d+)\/transitions$/.exec(url)?.[1];
+  if (moveKey && method === 'GET') return exists(moveKey) ? json(200, { transitions: [{ id: '31', to: DONE }] }) : json(404, {});
   if (method !== 'POST') return json(404, {});
   if (site.beforeWrite) { const r = await site.beforeWrite({ method, url }); if (r) return r; }
   let res = json(404, {});
@@ -121,8 +140,14 @@ async function requestJira(r, opts = {}) {
     if (!site.projects.has(p)) return json(400, { errors: { project: 'valid project is required' } });
     const type = typesOf(p).find((t) => t.id === fields.issuetype?.id || t.name === fields.issuetype?.name);
     if (!type) return json(400, { errors: { issuetype: 'Specify a valid issue type' } });
-    site.created.push({ key: `${p}-900`, labels: fields.labels || [], fields, type: type.name });
-    res = json(201, { key: `${p}-900` });
+    // Demo-labelled issues get distinct keys; any other create keeps -900 (the approved recovery task).
+    const key = (fields.labels || []).some((l) => l.startsWith('wordbound-demo-')) ? `${p}-${910 + site.created.length}` : `${p}-900`;
+    site.created.push({ key, labels: fields.labels || [], fields, type: type.name });
+    res = json(201, { key });
+  } else if (moveKey) {
+    const made = site.created.find((i) => i.key === moveKey);
+    if (made) made.status = DONE;
+    res = new Response(null, { status: 204 });
   } else if (commentKey) {
     if (site.noComment.has(commentKey)) return json(403, {});
     if (!site.comments.has(commentKey)) site.comments.set(commentKey, []);
@@ -138,7 +163,7 @@ const route = (s, ...v) => ({ value: s.reduce((a, p, i) => a + p + (i < v.length
 // what the real API returns when no scope has been granted.
 export const twgCalls = [];
 export const twg = { respond: null };
-const emptyGraph = () => json(200, { data: { cypherQuery: { edges: [] } } });
+const emptyGraph = () => json(200, { data: { customQuery: { edges: [] } } });
 async function requestTeamworkGraph(query, variables, operationName) {
   twgCalls.push({ query, variables, operationName });
   return (twg.respond || emptyGraph)(query, variables);
