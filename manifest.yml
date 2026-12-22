@@ -1,8 +1,3 @@
-# Wordbound — signed customer-obligation graph (Codegeist 2026, Business Teams)
-# Jira-only install by design: graph:connector requires Jira; avoids the
-# participant-reported rovo:mcp Jira+Confluence external-listing bug
-# (UNVERIFIED officially). Syntax verified vs developer.atlassian.com
-# 17 Dec 2026; `forge lint` arbitrates anything marked UNVERIFIED.
 modules:
   jira:globalPage:
     - key: wordbound-global-page
@@ -23,7 +18,7 @@ modules:
 
   rovo:agent:
     - key: wordbound-agent
-      name: Wordbound Obligations   # <=30 chars
+      name: Wordbound Obligations
       description: Finds signed customer-obligation drift and proposes corrective action for human approval
       prompt: resource:agent-resource;prompts/agent-prompt.txt
       conversationStarters:
@@ -36,7 +31,7 @@ modules:
       skills:
         - commitment-drift-review
 
-  rovo:skill:   # Preview
+  rovo:skill:
     - key: commitment-drift-review
       source:
         dir: skills/commitment-drift-review
@@ -46,8 +41,7 @@ modules:
           - get-commitment
           - propose-correction
 
-  rovo:mcp:     # Preview; max ONE module, max 50 tools; external exposure
-                # disabled by default (admin enables in Connected apps)
+  rovo:mcp:
     - key: wordbound-mcp
       name: Wordbound MCP
       tools:
@@ -55,7 +49,7 @@ modules:
         - get-commitment
         - propose-correction
 
-  action:       # NOTE: module key is "action", NOT "rovo:action" (verified)
+  action:
     - key: list-drift
       name: List obligation drift
       function: listDriftFn
@@ -107,17 +101,14 @@ modules:
     - key: wordbound-commitments
       name: Wordbound Commitments
       capabilities:
-        replicatesPermissions: false   # WARNING: ingested data visible
-                                      # workspace-wide; ingest synthetic /
-                                      # metadata-only obligations, state in listing
+        replicatesPermissions: false
         syncFidelity: upsert
         supportsIncrementalSync: true
       icons:
-        light: https://example.com/wordbound-light.ico  # REPLACE before deploy
-        dark: https://example.com/wordbound-dark.ico    # REPLACE before deploy
+        light: https://cdn.jsdelivr.net/gh/kamalbuilds/wordbound-icons@268b2fdf712805e583ff08e9e28c15dca43f3e6f/wordbound-light-256.png
+        dark: https://cdn.jsdelivr.net/gh/kamalbuilds/wordbound-icons@268b2fdf712805e583ff08e9e28c15dca43f3e6f/wordbound-dark-256.png
       objectTypes:
-        - atlassian:document   # only verified object-type string used;
-                               # deal/customer-org strings UNVERIFIED in docs
+        - atlassian:document
       datasource:
         formConfiguration:
           instructions:
@@ -138,18 +129,18 @@ modules:
         onConnectionChange:
           function: onConnectionChangeFn
 
-  trigger:       # real-time drift: re-check commitments linked to an edited issue
+  trigger:
     - key: wordbound-issue-updated
       function: issueUpdatedFn
       events:
         - avi:jira:updated:issue
       filter:
-        ignoreSelf: true   # the drift comment must not re-trigger this function
+        ignoreSelf: true
 
   scheduledTrigger:
     - key: wordbound-drift-scan
       function: driftScanFn
-      interval: hour   # fiveMinute|hour|day|week; max 5/app; idempotent scan
+      interval: hour
 
   function:
     - key: resolverFn
@@ -183,43 +174,25 @@ permissions:
     - read:jira-work
     - write:jira-work
     - read:jira-user
-    # Teamwork Graph connector ingestion (exact, from docs)
     - write:object:jira
     - read:object:jira
     - delete:object:jira
-    # Teamwork Graph read API (Preview, per-object, admin must grant;
-    # missing scope = HTTP 200 with rows silently omitted)
     - 'read:graph:issue:jira'
     - 'read:graph:project:jira'
     - 'read:graph:issue-comment:jira'
     - 'read:graph:user:atlassian'
     - 'read:graph:document:external'
-  # NO external.fetch.backend => Runs on Atlassian eligible (no egress).
-  # Adding any external domain forfeits RoA — do not add for v1.
 
 app:
-  # PLACEHOLDER app id — replaced by `forge create` / `forge register`.
-  # NOT deployed. Two registrations needed: Marketplace (licensed) +
-  # judges' sharing link (unlicensed); licensed/submitted apps cannot be
-  # shared via installation link.
-  id: "ari:cloud:ecosystem::app/00000000-0000-0000-0000-000000000000"
+  id: "ari:cloud:ecosystem::app/6ab85cf3-7ade-47d4-ab18-80817e927868"
   runtime:
-    name: nodejs24.x   # keep scaffold value; docs recommend nodejs26.x
+    name: nodejs24.x
     memoryMB: 256
     architecture: arm64
-  rovo:                # required from 5 Jan 2027 for rovo:skill/rovo:mcp
-    tag: wbound        # max 8 chars (docs 18 Dec 2026); "wordbound" is 9
+  rovo:
+    tag: wbound
     description: Signed commitment drift detection and approved corrections
     keywords:
       - commitments
       - sla
       - drift
-  # licensing:
-  #   enabled: true    # Marketplace copy ONLY (see placeholder note above)
-  # No app.compatibility => single-product (Jira) app, by design.
-  # DECISION 18 Dec 2026: do NOT add confluence-optional compatibility.
-  # It is only needed for multi-product data access, and multi-product
-  # apps can only be listed as paid on Marketplace. Consequence: install
-  # in Jira ONLY. If also installed in Confluence, external rovo:mcp
-  # calls may run in the Confluence installation and see empty KVS
-  # (Atlassian community report, Nov 2026).

@@ -25,7 +25,7 @@ function isoDate(v) {
  * Returns { value } or { errors: [..] }. A missing clause reference does not
  * block creation: the commitment activates and the engine raises
  * UNVERIFIED_SOURCE, so judge-created data demonstrates drift immediately
- * while the missing evidence stays visible. (BUILD_SPEC §2 wanted clause
+ * while the missing evidence stays visible.
  * required to activate; the visible-drift behaviour is the demo-safer
  * reading and never hides the gap.)
  */
@@ -113,7 +113,7 @@ export function normalizeCommitment(input = {}, { id, now = new Date(), createdB
   };
 }
 
-/** Visibility wall (BUILD_SPEC §5): applies to lists, counts and detail. */
+/** Visibility wall: applies to lists, counts and detail. */
 export function isVisible(commitment, viewer) {
   if (!viewer) return true; // system/scheduled scan
   if (viewer.isAdmin) return true;

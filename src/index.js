@@ -1,4 +1,4 @@
-// Wordbound Forge backend: NOT deployed (placeholder app id in manifest).
+// Wordbound Forge backend.
 // Handlers referenced by manifest.yml (index.<fn>). All domain logic lives
 // in src/core/service.js (unit-tested offline); this file only adapts
 // Forge surfaces: UI resolvers, Rovo action/MCP tools, graph:connector,

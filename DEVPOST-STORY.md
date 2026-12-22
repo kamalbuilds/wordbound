@@ -33,6 +33,16 @@ Nine fixed rules in plain JavaScript, with no AI model in the verdict. They cove
 
 Paste contract text, pick a Jira attachment, import CSV or JSON, or type a commitment by hand. A rule-based extractor turns contract text into drafts that quote the original wording, and a person confirms each one.
 
+## Architecture
+
+![Wordbound architecture](https://raw.githubusercontent.com/kamalbuilds/wordbound/main/docs/architecture.png)
+
+Signals enter on the left: confirmed contract clauses, Jira edits and an hourly scan. The rules engine compares them. A finding becomes a Jira comment, then a proposal whose exact payload is hashed before review. The approval is a single-use token tied to that hash and that approver, so nothing can be swapped after approval.
+
+## The Rovo agent, inside the workflow
+
+Ask the **Wordbound Obligations** agent "Which commitments are drifting?" and it answers with the promise, the clause and the linked Jira work. It has one skill and three actions: list drift, read a commitment, and propose a correction. The rules engine decides what is drifting, the agent explains it and files the proposal, and a different person approves it. That split lets a team use an agent on contract work without letting it change Jira by itself.
+
 ## What has been tested
 
 187 automated tests cover every drift rule, the approval flow, receipt tampering, visibility and import. On a live Jira Cloud site, the demo data created seven real Jira issues, a due-date edit produced the comment quoted above, and the receipt chain verified.
