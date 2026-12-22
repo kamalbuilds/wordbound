@@ -12,8 +12,8 @@
 export const MAX_COMMITMENTS = 20;
 export const MAX_KEYS = 3; // linked issues read per obligation
 export const COMMENT_WINDOW_DAYS = 30;
-export const GRAPH_OPERATION = 'WordboundApproverPeople';
-export const GRAPH_QUERY = `query WordboundApproverPeople($cypherQuery: String!, $params: CypherRequestParams) {
+export const GRAPH_OPERATION = 'wordbound_approverPeople';
+export const GRAPH_QUERY = `query wordbound_approverPeople($cypherQuery: String!, $params: CypherRequestParams) {
   cypherQuery(query: $cypherQuery, params: $params) {
     edges { node { columns { key value { __typename
       ... on CypherQueryResultListNode { nodes { id data { __typename

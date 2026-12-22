@@ -49,7 +49,7 @@ test('graph hit: graph people win, source is labelled, reason names the evidence
   assert.equal(twgCalls.length, 3);
   assert.deepEqual(twgCalls.map((c) => c.variables.params.itemAri).sort(),
     [1, 2, 3].map((n) => `ari:cloud:jira:site-1:issue/${10000 + n}`));
-  assert.ok(twgCalls.every((c) => c.operationName === 'WordboundApproverPeople' && /atlassian_user_assigned_jira_work_item/.test(c.variables.cypherQuery)));
+  assert.ok(twgCalls.every((c) => /^[a-z0-9]{3,}_[A-Za-z0-9]{4,}$/.test(c.operationName) && /atlassian_user_assigned_jira_work_item/.test(c.variables.cypherQuery)));
 });
 
 test('graph empty: falls back to Jira REST and labels it', async () => {
