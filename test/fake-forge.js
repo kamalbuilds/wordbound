@@ -87,6 +87,8 @@ async function requestJira(r, opts = {}) {
   const commentKey = /^\/rest\/api\/3\/issue\/([A-Z0-9_]+-\d+)\/comment(\?|$)/.exec(url)?.[1];
   if (commentKey && !exists(commentKey)) return json(404, { errorMessages: ['Issue does not exist or you do not have permission to see it.'] });
   if (commentKey && method === 'GET') return json(200, { comments: site.comments.get(commentKey) || [] });
+  const issueKey = /^\/rest\/api\/3\/issue\/([A-Z0-9_]+-\d+)\?/.exec(url)?.[1];
+  if (issueKey && method === 'GET') return site.issues.has(issueKey) ? json(200, site.issues.get(issueKey)) : json(404, {});
   if (method !== 'POST') return json(404, {});
   if (site.beforeWrite) { const r = await site.beforeWrite({ method, url }); if (r) return r; }
   let res = json(404, {});

@@ -16,7 +16,7 @@ import ForgeReconciler, {
   Modal, ModalBody, ModalFooter, ModalHeader, ModalTitle, ModalTransition,
 } from '@forge/react';
 import { invoke } from '@forge/bridge';
-import { receiptDetail, evidenceLine, safeText } from './receipt-detail.js';
+import { receiptDetail, evidenceLine, safeText, totalsLine, driftMoneyLine } from './receipt-detail.js';
 
 const HEALTH = {
   kept: { appearance: 'success', label: 'KEPT' },
@@ -75,6 +75,9 @@ function CreateCommitmentForm({ onDone }) {
         {field('ownerAccountId', 'Owner account ID')}
         {field('linkedWorkKeys', 'Linked Jira keys', 'Semicolon-separated, e.g. ENG-123; ENG-124')}
         {field('noticeByDate', 'Notice-by date (renewals, YYYY-MM-DD)')}
+        {field('contractValue', 'Contract value (optional)', 'Amount at stake if the promise slips, e.g. 480000')}
+        {field('slaCreditPerBreach', 'SLA credit per breach (optional)', 'Credit owed per breached SLA request, e.g. 7500')}
+        {field('currency', 'Currency (optional)', '3-letter code, default USD')}
       </FormSection>
       <FormFooter>
         <Button appearance="primary" type="submit">Create and check drift now</Button>
@@ -97,8 +100,9 @@ function ImportForm({ onDone }) {
     <>
       <Text>
         Paste CSV or JSON. CSV header: title,accountId,accountName,kind,dueDate,sourceType,
-        sourceRef,ownerAccountId,linkedWorkKeys,noticeByDate,slaMetric,slaTargetMinutes
-        (linkedWorkKeys semicolon-separated). Dry-run validates without saving.
+        sourceRef,ownerAccountId,linkedWorkKeys,noticeByDate,slaMetric,slaTargetMinutes,
+        contractValue,slaCreditPerBreach,currency (linkedWorkKeys semicolon-separated; the
+        last three are optional and drive the Value at risk headline). Dry-run validates without saving.
       </Text>
       <Form onSubmit={submit(false)}>
         <FormSection>
@@ -178,6 +182,26 @@ const App = () => {
         and cite the clause; corrections need human approval and leave an audit receipt.
         {data.lastScan ? ` Last hourly scan: ${data.lastScan.at} (${data.lastScan.openDrift} open drift).` : ''}
       </Text>
+      <Box xcss={card}>
+        <Stack space="space.050">
+          <Heading>Value at risk</Heading>
+          {Object.keys(data.valueAtRisk || {}).length ? (
+            <>
+              <Heading>{totalsLine(data.valueAtRisk)}</Heading>
+              <Text>
+                Contract value of obligations with open drift, plus SLA credit owed on forecast breaches.
+                Each obligation counts once. Figures come from the signed terms on each commitment.
+              </Text>
+            </>
+          ) : (
+            <Text>
+              {data.drift.length
+                ? 'Nothing quantified: drifting obligations carry no contract value or SLA credit. Add them on the commitment or in the import.'
+                : 'No open drift, so nothing at risk.'}
+            </Text>
+          )}
+        </Stack>
+      </Box>
       {data.workFetchError ? (
         <SectionMessage appearance="warning">
           <Text>
@@ -250,6 +274,7 @@ const App = () => {
                   <Text>{safeText(d.title)}</Text>
                 </Inline>
                 <Text>{safeText(d.proposedAction.summary)}</Text>
+                {driftMoneyLine(d) ? <Text>{driftMoneyLine(d)}</Text> : null}
                 <Text>
                   Evidence: {evidenceLine(d)}
                 </Text>

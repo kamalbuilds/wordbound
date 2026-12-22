@@ -11,5 +11,13 @@ export const safeText = (s) => String(s)
 // and the executor's note (project and issue type actually used, or why it failed).
 export const receiptDetail = (r) => [r.detail, r.resultRef, r.note].filter((v) => typeof v === 'string' && v.trim()).map(safeText).join(' · ') || 'n/a';
 
+// Money at stake. totals: {USD: 1712500}; one entry per currency, never summed across.
+export const money = (amount, currency) => `${currency} ${amount.toLocaleString('en-US')}`;
+export const totalsLine = (totals) => Object.entries(totals || {}).map(([cur, n]) => money(n, cur)).join(' + ');
+export const BASIS = { contractValue: 'contract value', slaCredit: 'SLA credit' };
+export const driftMoneyLine = (d) => d.valueAtRisk
+  ? `Value at risk: ${money(d.valueAtRisk.amount, d.valueAtRisk.currency)} (${BASIS[d.valueAtRisk.basis] || d.valueAtRisk.basis})`
+  : null;
+
 // Drift card "Evidence:" line, one source.field=value per fact.
 export const evidenceLine = (d) => d.evidence.map((e) => safeText(`${e.source}.${e.field}=${JSON.stringify(e.value)}`)).join(' · ');

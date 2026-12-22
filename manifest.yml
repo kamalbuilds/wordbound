@@ -138,6 +138,14 @@ modules:
         onConnectionChange:
           function: onConnectionChangeFn
 
+  trigger:       # real-time drift: re-check commitments linked to an edited issue
+    - key: wordbound-issue-updated
+      function: issueUpdatedFn
+      events:
+        - avi:jira:updated:issue
+      filter:
+        ignoreSelf: true   # the drift comment must not re-trigger this function
+
   scheduledTrigger:
     - key: wordbound-drift-scan
       function: driftScanFn
@@ -158,6 +166,8 @@ modules:
       handler: index.onConnectionChange
     - key: driftScanFn
       handler: index.driftScan
+    - key: issueUpdatedFn
+      handler: index.issueUpdated
 
 resources:
   - key: main-global

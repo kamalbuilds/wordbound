@@ -11,7 +11,14 @@ function daysBetween(a, b) {
   return Math.floor((b - a) / DAY_MS);
 }
 
-function event(rule, severity, commitment, evidence, proposedAction) {
+// Money at stake, from the commitment's own signed figures only (never
+// estimated): contract value for rules that threaten the deliverable or
+// renewal, SLA credit per breach times forecast breaches for SLA rules.
+function atStake(commitment, amount, basis) {
+  return amount > 0 ? { amount, currency: commitment.currency || 'USD', basis } : null;
+}
+
+function event(rule, severity, commitment, evidence, proposedAction, valueAtRisk = null) {
   return {
     id: `${commitment.id}:${rule}`,
     rule,
@@ -21,6 +28,7 @@ function event(rule, severity, commitment, evidence, proposedAction) {
     title: commitment.title,
     evidence, // [{source, field, value}]: provenance shown to approver
     proposedAction, // {type, summary}: executed only after human approval
+    valueAtRisk, // {amount, currency, basis} or null when no signed figure applies
     detectedAt: null, // stamped by caller
   };
 }
@@ -58,7 +66,8 @@ export function evaluateCommitments(commitments, workById, now = new Date()) {
     if (due && due < today && !allLinkedDone && !c.fulfilledAt) {
       events.push(event('DATE_BREACHED', SEVERITY.CRITICAL, c,
         [...baseEvidence, { source: 'clock', field: 'daysOverdue', value: daysBetween(due, now) }],
-        { type: 'escalate', summary: `Escalate "${c.title}" to account owner: ${daysBetween(due, now)}d past promised date.` }));
+        { type: 'escalate', summary: `Escalate "${c.title}" to account owner: ${daysBetween(due, now)}d past promised date.` },
+        atStake(c, c.contractValue, 'contractValue')));
     } else if (due && !c.fulfilledAt) {
       // R2 DATE_AT_RISK: due within risk window and linked work not started/blocked.
       const window = c.riskWindowDays ?? 14;
@@ -69,7 +78,8 @@ export function evaluateCommitments(commitments, workById, now = new Date()) {
           [...baseEvidence,
             { source: 'clock', field: 'daysLeft', value: daysLeft },
             { source: 'jira', field: 'linkedWork', value: linked.map((w) => `${w.key}:${w.statusCategory}`) }],
-          { type: 'create-task', summary: `Create recovery task for "${c.title}" (${daysLeft}d left, linked work stalled).` }));
+          { type: 'create-task', summary: `Create recovery task for "${c.title}" (${daysLeft}d left, linked work stalled).` },
+          atStake(c, c.contractValue, 'contractValue')));
       }
     }
 
@@ -77,7 +87,8 @@ export function evaluateCommitments(commitments, workById, now = new Date()) {
     if (c.kind === 'deliverable' && (c.linkedWorkKeys || []).length === 0 && !c.fulfilledAt) {
       events.push(event('SCOPE_MISSING', SEVERITY.HIGH, c,
         [...baseEvidence, { source: 'jira', field: 'linkedWorkKeys', value: [] }],
-        { type: 'create-task', summary: `No Jira work exists for promised deliverable "${c.title}". Create and link it.` }));
+        { type: 'create-task', summary: `No Jira work exists for promised deliverable "${c.title}". Create and link it.` },
+        atStake(c, c.contractValue, 'contractValue')));
     }
 
     // R4 OWNER_MISSING: no accountable owner, or owner deactivated.
@@ -97,7 +108,8 @@ export function evaluateCommitments(commitments, workById, now = new Date()) {
           [...clause,
            { source: 'commitment', field: 'sla', value: `${c.sla.metric} <= ${c.sla.targetMinutes}m` },
            { source: 'jsm', field: 'atRiskRequests', value: breaching.map((w) => `${w.key}:${w.slaRemainingMinutes}m left`) }],
-          { type: 'escalate', summary: `${breaching.length} request(s) forecast to breach ${c.sla.metric} SLA for this account.` }));
+          { type: 'escalate', summary: `${breaching.length} request(s) forecast to breach ${c.sla.metric} SLA for this account.` },
+          atStake(c, c.slaCreditPerBreach * breaching.length, 'slaCredit')));
       }
     }
 
@@ -110,7 +122,8 @@ export function evaluateCommitments(commitments, workById, now = new Date()) {
           [...clause,
            { source: c.source?.type || 'import', field: 'noticeByDate', value: c.noticeByDate },
            { source: 'clock', field: 'daysLeft', value: daysLeft }],
-          { type: 'create-task', summary: `Record renew/renegotiate decision for "${c.title}" before notice deadline (${daysLeft}d).` }));
+          { type: 'create-task', summary: `Record renew/renegotiate decision for "${c.title}" before notice deadline (${daysLeft}d).` },
+          atStake(c, c.contractValue, 'contractValue')));
       }
     }
 
@@ -119,7 +132,8 @@ export function evaluateCommitments(commitments, workById, now = new Date()) {
     if (cancelled.length > 0 && !c.fulfilledAt) {
       events.push(event('STATUS_CONTRADICTION', SEVERITY.HIGH, c,
         [...baseEvidence, { source: 'jira', field: 'cancelledWork', value: cancelled.map((w) => w.key) }],
-        { type: 'escalate', summary: `Linked work ${cancelled.map((w) => w.key).join(', ')} cancelled but promise "${c.title}" is still active.` }));
+        { type: 'escalate', summary: `Linked work ${cancelled.map((w) => w.key).join(', ')} cancelled but promise "${c.title}" is still active.` },
+        atStake(c, c.contractValue, 'contractValue')));
     }
 
     // R8 UNVERIFIED_SOURCE: commitment entered without evidence reference.
@@ -133,6 +147,27 @@ export function evaluateCommitments(commitments, workById, now = new Date()) {
   return events
     .map((e) => ({ ...e, detectedAt: now.toISOString() }))
     .sort((a, b) => rank[a.severity] - rank[b.severity] || a.id.localeCompare(b.id));
+}
+
+/**
+ * Total money at stake across drift events, per currency (currencies are
+ * never added together). One commitment counts its contract value once
+ * however many rules fire on it; SLA credit is a separate exposure and adds.
+ * @returns {{[currency: string]: number}}
+ */
+export function summarizeValueAtRisk(events) {
+  const perCommitment = new Map();
+  for (const e of events) {
+    const v = e.valueAtRisk;
+    if (!v) continue;
+    const slot = perCommitment.get(e.commitmentId) || { currency: v.currency, contract: 0, credit: 0 };
+    const part = v.basis === 'slaCredit' ? 'credit' : 'contract';
+    slot[part] = Math.max(slot[part], v.amount);
+    perCommitment.set(e.commitmentId, slot);
+  }
+  const totals = {};
+  for (const s of perCommitment.values()) totals[s.currency] = (totals[s.currency] || 0) + s.contract + s.credit;
+  return totals;
 }
 
 // Deterministic receipt hash chain (FNV-1a; demo-grade, swap for SHA-256 in prod).

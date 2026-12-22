@@ -6,8 +6,10 @@
 //
 // Invariants:
 // - Drift verdicts are deterministic (src/drift/engine.js). No LLM decides.
-// - No handler mutates Jira except the approval executor, reached only via
-//   decideProposal after human approval of a frozen, hash-bound payload.
+// - No handler changes Jira work except the approval executor, reached only via
+//   decideProposal after human approval of a frozen, hash-bound payload. The
+//   one other write is issueUpdated's deduped drift comment: it announces a
+//   deterministic finding on the issue and changes nothing else.
 // - No external egress: Jira REST + Forge KVS + Teamwork Graph only
 //   (Runs on Atlassian eligible). Connector ingest is metadata-only.
 import ResolverModule from '@forge/resolver';
@@ -86,6 +88,33 @@ async function fetchWork(commitments, { asApp = false } = {}) {
     // fabricated from missing data.
     return { workById: new Map(), error: `Jira search unavailable: ${e.message}` };
   }
+}
+
+// Facts for a real-time recheck. The search index can trail the edit that fired
+// the trigger, so the edited issue itself is read directly (current), the rest
+// of the linked work comes from the usual search.
+async function loadWorkForIssue(issueKey, commitments) {
+  const { workById, error } = await fetchWork(commitments, { asApp: true });
+  if (error) return { workById, error };
+  try {
+    const response = await api.asApp().requestJira(
+      route`/rest/api/3/issue/${issueKey}?fields=summary,status,assignee,duedate`,
+      { headers: { Accept: 'application/json' } });
+    if (!response.ok) return { workById, error: `Jira issue read failed: HTTP ${response.status}` };
+    workById.set(issueKey, mapIssue(await response.json()));
+    return { workById, error: null };
+  } catch (e) {
+    return { workById, error: `Jira issue read unavailable: ${e.message}` };
+  }
+}
+
+async function commentOnIssue(issueKey, text) {
+  const response = await api.asApp().requestJira(route`/rest/api/3/issue/${issueKey}/comment`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({ body: adf(text) }),
+  });
+  if (!response.ok) throw new Error(`comment HTTP ${response.status}`);
 }
 
 // Every Jira write carries `wordbound-<proposalId>` (a label on created
@@ -436,7 +465,7 @@ export async function listDrift(args = {}, context) {
     drift: drift.map((d) => ({
       rule: d.rule, severity: d.severity, commitmentId: d.commitmentId,
       accountId: d.accountId, title: d.title, evidence: d.evidence,
-      proposedAction: d.proposedAction,
+      proposedAction: d.proposedAction, valueAtRisk: d.valueAtRisk,
     })),
   };
 }
@@ -520,6 +549,23 @@ export async function onConnectionChange(request = {}) {
   await kv.set('conn:status', status);
   return { success: rejected.length === 0, action, ingested, rejected, skipped,
     message: `${ingested} obligations ingested, ${rejected.length} rejected.` };
+}
+
+// --- trigger: avi:jira:updated:issue ---------------------------------------
+// Real-time drift. Fires on every edit or transition of any issue, so the
+// first step is a cheap exit for issues no active commitment links to. The
+// comment is the one Jira write made without a human approval: it only
+// announces a deterministic finding (never changes work), is deduped in KVS,
+// and is skipped for group-walled commitments. Manifest sets ignoreSelf so
+// the app's own writes never re-enter.
+export async function issueUpdated(event = {}, context) {
+  if (unlicensed(context)) return { skipped: 'unlicensed' };
+  if (!event.issue?.key || event.selfGenerated) return { skipped: 'no issue key or self-generated' };
+  return service.recheckIssue({
+    issueKey: event.issue.key,
+    loadWork: (commitments) => loadWorkForIssue(event.issue.key, commitments),
+    postComment: commentOnIssue,
+  });
 }
 
 // --- scheduledTrigger --------------------------------------------------------

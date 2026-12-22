@@ -10,7 +10,7 @@
 //   With resume, the executor must look for its own earlier apply first.
 //   An error with .retryable = true means nothing was written: the proposal
 //   goes back to pending with no receipt.)
-import { evaluateCommitments } from '../drift/engine.js';
+import { evaluateCommitments, summarizeValueAtRisk } from '../drift/engine.js';
 import { hashObject, randomToken, sha256 } from './hash.js';
 import { isVisible, normalizeCommitment, parseImport } from './validate.js';
 import { buildSeed } from './seed.js';
@@ -44,6 +44,10 @@ const DECISION_STATE = {
   'proposal-approved-failed': 'failed', 'proposal-expired': 'expired',
 };
 let fallbackSeq = 0;
+
+// Rules a work-item edit can newly cause; only these are announced on the issue.
+const COMMENTABLE = new Set(['DATE_BREACHED', 'DATE_AT_RISK', 'SLA_FORECAST_BREACH', 'STATUS_CONTRADICTION']);
+const findingSig = (d) => `${d.rule}:${d.severity}`;
 
 export function healthFor(commitment, driftForCommitment, { workFetchError = false } = {}) {
   if (commitment.status === 'fulfilled') return 'fulfilled';
@@ -100,6 +104,20 @@ export function createService({ kv, now = () => new Date(), idGen, jiraExecutor 
   async function decisionReceipt(proposalId) {
     return (await kv.queryPrefix('receipt:')).map((r) => r.value)
       .find((r) => r.proposalId === proposalId && DECISION_STATE[r.action]);
+  }
+
+  // Demo work facts fill DEMO-* keys only when real facts are absent; keys
+  // with no fact at all become 'unknown', never a fabricated verdict.
+  async function mergeWork(commitments, workById) {
+    const demoWork = (await kv.get('meta:demoWork')) || [];
+    const merged = new Map(demoWork.map((w) => [w.key, { ...w, isDemoFact: true }]));
+    for (const [k, v] of workById) merged.set(k, v); // real facts win
+    for (const c of commitments) {
+      for (const key of c.linkedWorkKeys || []) {
+        if (!merged.has(key)) merged.set(key, { key, statusCategory: 'unknown' });
+      }
+    }
+    return merged;
   }
 
   const service = {
@@ -202,6 +220,9 @@ export function createService({ kv, now = () => new Date(), idGen, jiraExecutor 
           if (d.value.commitmentId === c.id) await kv.delete(d.key);
         }
       }
+      for (const row of await kv.queryPrefix('rt:')) {
+        if (demo.some((c) => row.key.endsWith(`:${c.id}`))) await kv.delete(row.key);
+      }
       await kv.delete('meta:demoWork');
       await appendReceipt({ action: 'demo-seed-purged', commitmentId: null, accountId: null,
         actor: viewer?.accountId || 'system', detail: `${demo.length} demo commitments removed` });
@@ -217,15 +238,7 @@ export function createService({ kv, now = () => new Date(), idGen, jiraExecutor 
      */
     async scan({ viewer = null, workById = new Map(), workFetchError = null, persist = true } = {}) {
       const commitments = await service.listCommitments(viewer);
-      const demoWork = (await kv.get('meta:demoWork')) || [];
-      const merged = new Map(demoWork.map((w) => [w.key, { ...w, isDemoFact: true }]));
-      for (const [k, v] of workById) merged.set(k, v); // real facts win
-      for (const c of commitments) {
-        for (const key of c.linkedWorkKeys || []) {
-          if (!merged.has(key)) merged.set(key, { key, statusCategory: 'unknown' });
-        }
-      }
-      const drift = evaluateCommitments(commitments, merged, now());
+      const drift = evaluateCommitments(commitments, await mergeWork(commitments, workById), now());
       if (persist && !viewer) {
         // Only the system scan rewrites the stored drift set, so a viewer
         // with restricted visibility can never delete others' drift.
@@ -244,6 +257,7 @@ export function createService({ kv, now = () => new Date(), idGen, jiraExecutor 
       return {
         scannedAt: now().toISOString(),
         workFetchError,
+        valueAtRisk: summarizeValueAtRisk(drift),
         commitments: commitments.map((c) => ({
           ...c,
           health: healthFor(c, byCommitment.get(c.id) || [], { workFetchError: !!workFetchError }),
@@ -251,6 +265,66 @@ export function createService({ kv, now = () => new Date(), idGen, jiraExecutor 
         })),
         drift,
       };
+    },
+
+    /**
+     * Real-time drift for one edited Jira issue (the avi:jira:updated:issue
+     * trigger). Re-runs the engine for the active commitments linked to it,
+     * refreshes their stored drift, and posts ONE comment on the issue when
+     * a breach/at-risk finding appears that was not already announced.
+     * The last announced finding set per (issue, commitment) is kept in KVS
+     * as a hash, so repeated edits stay silent until the set changes; a
+     * finding that clears and later returns is announced again.
+     * loadWork(commitments) -> { workById, error }: with an error nothing is
+     * judged, stored or posted (missing facts never become a verdict).
+     * postComment(issueKey, text) throws on failure; the dedupe state is then
+     * rolled back so the next edit retries.
+     * Group-walled commitments are checked but never announced: the comment
+     * is readable by everyone who can see the issue.
+     * ponytail: read-then-write state, so two simultaneous edits of one issue
+     * can both announce; per-issue locking if that ever shows up.
+     */
+    async recheckIssue({ issueKey, loadWork, postComment }) {
+      const key = String(issueKey || '').trim().toUpperCase();
+      const linked = (await allCommitments())
+        .filter((c) => c.status === 'active' && (c.linkedWorkKeys || []).includes(key));
+      if (!linked.length) return { checked: 0, commented: false };
+      const { workById, error } = await loadWork(linked);
+      if (error) return { checked: linked.length, commented: false, workFetchError: error };
+      const drift = evaluateCommitments(linked, await mergeWork(linked, workById), now());
+      const ids = new Set(linked.map((c) => c.id));
+      const current = new Set(drift.map((d) => `drift:${d.id}`));
+      for (const row of await kv.queryPrefix('drift:')) {
+        if (ids.has(row.value.commitmentId) && !current.has(row.key)) await kv.delete(row.key);
+      }
+      for (const d of drift) await kv.set(`drift:${d.id}`, d);
+
+      const announce = [], states = [];
+      for (const c of linked) {
+        if ((c.visibilityGroupIds || []).length) continue;
+        const findings = drift.filter((d) => d.commitmentId === c.id && COMMENTABLE.has(d.rule));
+        const sigs = findings.map(findingSig).sort();
+        const stateKey = `rt:${key}:${c.id}`;
+        const prev = await kv.get(stateKey);
+        if (prev ? prev.hash === hashObject(sigs) : !sigs.length) continue;
+        states.push({ stateKey, prev, next: { hash: hashObject(sigs), sigs, at: now().toISOString() } });
+        const seen = new Set(prev?.sigs || []);
+        for (const d of findings) if (!seen.has(findingSig(d))) announce.push({ c, d });
+      }
+      for (const s of states) await kv.set(s.stateKey, s.next);
+      if (!announce.length) return { checked: linked.length, commented: false };
+      const lines = ['Wordbound: signed obligation drift on this work item.', ...announce.map(({ c, d }) =>
+        `${c.title} (${c.accountName || c.accountId}) [${d.rule}, ${d.severity}]: ${d.proposedAction.summary} `
+        + (c.source?.ref ? `Signed source: ${c.source.type} ${c.source.ref}.` : 'Signed source: unverified (no clause reference recorded).'))];
+      try {
+        await postComment(key, lines.join('\n'));
+      } catch (e) {
+        for (const s of states) {
+          if (s.prev) await kv.set(s.stateKey, s.prev); else await kv.delete(s.stateKey);
+        }
+        throw e;
+      }
+      return { checked: linked.length, commented: true, findings: announce.map(({ c, d }) => ({ commitmentId: c.id, rule: d.rule, severity: d.severity })) };
     },
 
     async generateProposal({ commitmentId, driftId, driftEvent, summary, proposedBy, viewer }) {

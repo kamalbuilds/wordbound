@@ -55,6 +55,18 @@ export function normalizeCommitment(input = {}, { id, now = new Date(), createdB
       warnWithinMinutes: Number(input.sla?.warnWithinMinutes ?? input.slaWarnWithinMinutes) || 60,
     };
   }
+  const money = (field) => {
+    const raw = input[field];
+    if (raw == null || raw === '') return null;
+    const n = Number(raw);
+    if (Number.isFinite(n) && n >= 0) return n;
+    errors.push(`${field} must be a non-negative number: ${clean(raw, 40)}`);
+    return null;
+  };
+  const contractValue = money('contractValue');
+  const slaCreditPerBreach = money('slaCreditPerBreach');
+  const currency = clean(input.currency, 10).toUpperCase() || 'USD';
+  if (!/^[A-Z]{3}$/.test(currency)) errors.push(`currency must be a 3-letter ISO code: ${currency}`);
   if (errors.length) return { errors };
   const sourceType = SOURCE_TYPES.includes(input.source?.type ?? input.sourceType)
     ? (input.source?.type ?? input.sourceType) : 'manual';
@@ -72,6 +84,9 @@ export function normalizeCommitment(input = {}, { id, now = new Date(), createdB
       noticeWindowDays: Number(input.noticeWindowDays) || 30,
       riskWindowDays: Number(input.riskWindowDays) || 14,
       sla,
+      contractValue,
+      slaCreditPerBreach,
+      currency,
       ownerAccountId: clean(input.ownerAccountId, 80) || null,
       ownerActive: input.ownerActive !== false,
       approverRole: clean(input.approverRole, 60) || 'account-owner',
@@ -111,7 +126,8 @@ export function isVisible(commitment, viewer) {
 
 // Minimal CSV parser (quoted fields, commas, CRLF). Import template columns:
 // title,accountId,accountName,kind,dueDate,sourceType,sourceRef,
-// ownerAccountId,linkedWorkKeys (; separated),noticeByDate,slaMetric,slaTargetMinutes
+// ownerAccountId,linkedWorkKeys (; separated),noticeByDate,slaMetric,slaTargetMinutes,
+// contractValue,slaCreditPerBreach,currency
 export function parseCsv(text) {
   const rows = [];
   let row = [], field = '', quoted = false;
