@@ -43,3 +43,5 @@ Paste contract text, pick a Jira attachment, import CSV or JSON, or type a commi
 2. Choose **Import & Demo**, then **Load demo dataset**. The data is fictional and labelled DEMO.
 3. Open the linked single sign-on issue and move its due date past the promised date. Watch for the comment.
 4. Approve the correction in the **Approval Inbox**, then open **Audit Receipts** and verify the chain.
+
+Source code: https://github.com/kamalbuilds/wordbound
