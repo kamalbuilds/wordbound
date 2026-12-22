@@ -20,6 +20,7 @@ import { adf, jqlForKeys, mapIssue, planExecution, validIssueKeys } from './core
 import { batches } from './core/graph.js';
 import { CONTRACT_FILE, MAX_CONTRACT_CHARS } from './core/contract.js';
 import { SAMPLE_ACCOUNT, SAMPLE_CONTRACT, SAMPLE_LABEL } from './core/sample-contract.js';
+import { GRAPH_OPERATION, GRAPH_QUERY, COMMENT_WINDOW, MAX_COMMITMENTS, MAX_KEYS, issueAri, readGraph, suggestApprover } from './core/approver.js';
 
 // --- KVS adapter -----------------------------------------------------------
 // Verified vs Atlassian KVS query docs 18 Dec 2026: getMany() returns 10
@@ -483,6 +484,64 @@ resolver.define('rejectProposal', async ({ payload, context }) =>
     proposalId: payload?.proposalId, approver: await viewerFromContext(context),
     decision: 'reject', comment: payload?.comment || '',
   }));
+
+// --- Suggested approver (Teamwork Graph read, Jira REST fallback) ------------
+// Runs as the viewing user: Jira REST and the graph both filter rows by that
+// user's permissions, so a person or issue they cannot see is never suggested.
+const person = (u) => (u?.accountId ? { accountId: u.accountId, name: u.displayName || null } : null);
+
+async function fetchIssueFacts(keys) {
+  const jql = jqlForKeys(keys);
+  const response = await api.asUser().requestJira(route`/rest/api/3/search/jql`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({ jql, fields: ['assignee', 'reporter', 'project'], maxResults: 100 }),
+  });
+  if (!response.ok) {
+    return { error: `Jira issue lookup failed: HTTP ${response.status}${response.status === 403 || response.status === 401 ? ' (permission denied)' : ''}` };
+  }
+  const issues = new Map(((await response.json()).issues || []).map((i) => [i.key, {
+    id: i.id, projectKey: i.fields?.project?.key || i.key.split('-')[0],
+    assignee: person(i.fields?.assignee), reporter: person(i.fields?.reporter),
+  }]));
+  return { issues };
+}
+
+async function fetchProjectLead(projectKey) {
+  try {
+    const response = await api.asUser().requestJira(route`/rest/api/3/project/${projectKey}`, { headers: { Accept: 'application/json' } });
+    return response.ok ? person((await response.json()).lead) : null;
+  } catch { return null; }
+}
+
+async function fetchGraphPeople(cloudId, issue) {
+  try {
+    const response = await api.asUser().requestTeamworkGraph(
+      GRAPH_QUERY, { id: issueAri(cloudId, issue.id), since: COMMENT_WINDOW }, GRAPH_OPERATION);
+    return readGraph({ status: response.status, body: await response.json().catch(() => null) });
+  } catch (error) {
+    return readGraph({ error });
+  }
+}
+
+async function approverSuggestions(commitmentIds, viewer, cloudId) {
+  const visible = new Map((await service.listCommitments(viewer)).map((c) => [c.id, c]));
+  const ids = [...new Set(commitmentIds)].slice(0, MAX_COMMITMENTS);
+  const keysOf = (id) => validIssueKeys(visible.get(id)?.linkedWorkKeys || []).slice(0, MAX_KEYS);
+  const allKeys = [...new Set(ids.flatMap(keysOf))];
+  const { issues = new Map(), error } = allKeys.length ? await fetchIssueFacts(allKeys) : {};
+  const projects = [...new Set([...issues.values()].map((i) => i.projectKey))];
+  const leads = new Map(await Promise.all(projects.map(async (p) => [p, await fetchProjectLead(p)])));
+  const graph = new Map(cloudId ? await Promise.all([...issues].map(async ([k, i]) => [k, await fetchGraphPeople(cloudId, i)])) : []);
+  return Object.fromEntries(ids.map((id) => [id, !visible.has(id)
+    ? { status: 'UNKNOWN', source: null, approver: null, reason: 'not found or no access', note: null }
+    : error && keysOf(id).length ? { status: 'UNKNOWN', source: null, approver: null, reason: error, note: null }
+      : suggestApprover({ keys: keysOf(id), issues, leads, graph })]));
+}
+
+resolver.define('suggestApprovers', async ({ payload, context }) =>
+  approverSuggestions(Array.isArray(payload?.commitmentIds) ? payload.commitmentIds.map(String) : [],
+    await viewerFromContext(context), context?.cloudId || null));
 
 resolver.define('verifyReceipts', async ({ context }) =>
   service.verifyReceiptChain(await viewerFromContext(context)));

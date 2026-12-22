@@ -46,7 +46,8 @@ const WhereConditions = { beginsWith: (beginsWith) => ({ beginsWith }) };
 // answered by /rest/api/3/project/search?action=create, ordered by key.
 // attachments: id -> { issueKey, filename, text, size? } for GET issue?fields=attachment
 // and GET attachment/content/{id}?redirect=false.
-export const site = { attachments: new Map(), projects: new Set(['DEMO', 'ENG']), writable: null, issues: new Map(), calls: [], groups: new Map(), searchStatus: null,
+// projectLeads: project key -> { accountId, displayName } for /rest/api/3/project/{key}.
+export const site = { attachments: new Map(), projectLeads: new Map(), projects: new Set(['DEMO', 'ENG']), writable: null, issues: new Map(), calls: [], groups: new Map(), searchStatus: null,
   created: [], comments: new Map(), beforeWrite: null, afterWrite: null, issueTypes: new Map(), noComment: new Set() };
 const TASK = { id: '10001', name: 'Task', subtask: false };
 const typesOf = (p) => site.issueTypes.get(p) || [TASK];
@@ -80,6 +81,11 @@ async function requestJira(r, opts = {}) {
     // ponytail: real Jira's status for an unknown issueKey is not verified offline; any non-2xx is treated alike.
     if (!exists(k)) return json(404, { errorMessages: ['Issue does not exist or you do not have permission to see it.'] });
     return json(200, { permissions: { ADD_COMMENTS: { key: 'ADD_COMMENTS', havePermission: !site.noComment.has(k) } } });
+  }
+  const projectKey = /^\/rest\/api\/3\/project\/([A-Z0-9_]+)$/.exec(url)?.[1];
+  if (projectKey) {
+    const lead = site.projectLeads.get(projectKey);
+    return lead ? json(200, { key: projectKey, lead }) : json(404, {});
   }
   const metaKey = /^\/rest\/api\/3\/issue\/createmeta\/([A-Z0-9_]+)\/issuetypes/.exec(url)?.[1];
   if (metaKey) {
@@ -125,7 +131,17 @@ async function requestJira(r, opts = {}) {
   return res;
 }
 const route = (s, ...v) => ({ value: s.reduce((a, p, i) => a + p + (i < v.length ? encodeURIComponent(v[i]) : ''), '') });
-const api = { asUser: () => ({ requestJira }), asApp: () => ({ requestJira }) };
+// Teamwork Graph read: twg.respond(query, variables) returns a Response, or
+// throws like the Forge proxy does. Default answers 200 with no rows, which is
+// what the real API returns when no scope has been granted.
+export const twgCalls = [];
+export const twg = { respond: null };
+const emptyGraph = () => json(200, { data: { jiraWorkItem: null, jiraWorkItemComments: { edges: [] } } });
+async function requestTeamworkGraph(query, variables, operationName) {
+  twgCalls.push({ query, variables, operationName });
+  return (twg.respond || emptyGraph)(query, variables);
+}
+const api = { asUser: () => ({ requestJira, requestTeamworkGraph }), asApp: () => ({ requestJira }) };
 export const graphCalls = [];
 const graph = { async setObjects(req) { graphCalls.push(req); return { success: true, results: { accepted: req.objects.map((o) => ({ entityType: 'atlassian:document', entityId: { id: o.id } })), rejected: [] } }; } };
 
@@ -136,6 +152,6 @@ export const index = await import('../src/index.js');
 
 // Invoke a UI resolver as accountId (null = no principal, i.e. anonymous).
 export const callAs = (accountId, functionKey, payload) => index.resolver(
-  { call: { functionKey, payload }, context: { extension: {} } },
+  { call: { functionKey, payload }, context: { extension: {}, cloudId: 'site-1' } },
   accountId ? { principal: { accountId } } : {},
 );

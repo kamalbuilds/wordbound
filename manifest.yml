@@ -191,6 +191,7 @@ permissions:
     # missing scope = HTTP 200 with rows silently omitted)
     - 'read:graph:issue:jira'
     - 'read:graph:project:jira'
+    - 'read:graph:issue-comment:jira'
     - 'read:graph:user:atlassian'
     - 'read:graph:document:external'
   # NO external.fetch.backend => Runs on Atlassian eligible (no egress).

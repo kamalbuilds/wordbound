@@ -21,3 +21,13 @@ export const driftMoneyLine = (d) => d.valueAtRisk
 
 // Drift card "Evidence:" line, one source.field=value per fact.
 export const evidenceLine = (d) => d.evidence.map((e) => safeText(`${e.source}.${e.field}=${JSON.stringify(e.value)}`)).join(' · ');
+
+// "Suggested approver" line on At-Risk cards and Approval Inbox proposals.
+// s: one entry of the suggestApprovers resolver, undefined while loading.
+const SOURCE = { 'teamwork-graph': 'Teamwork Graph', 'jira-rest': 'Jira REST' };
+export const approverLine = (s) => {
+  if (!s) return 'Suggested approver: Looking up who is connected to the linked work…';
+  if (s.status !== 'SUGGESTED') return `Suggested approver: UNKNOWN. ${safeText(s.reason)}`;
+  return `Suggested approver: ${safeText(s.approver.name || s.approver.accountId)} (${safeText(s.reason)}). Source: ${SOURCE[s.source] || s.source}`
+    + (s.note ? ` · ${safeText(s.note)}` : '');
+};
