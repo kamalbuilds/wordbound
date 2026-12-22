@@ -32,6 +32,9 @@ const WRITES = [
   ['generateProposal', { commitmentId: 'c', driftId: 'd' }],
   ['approveProposal', { proposalId: 'p' }],
   ['rejectProposal', { proposalId: 'p' }],
+  ['extractContract', { text: 'Supplier shall deliver X by 2027-03-01.', accountId: 'acme' }],
+  ['confirmContractDraft', { draftId: 'draft_x' }],
+  ['discardContractDraft', { draftId: 'draft_x' }],
 ];
 
 for (const [label, license] of [['inactive', { active: false }], ['malformed (no active flag)', {}]]) {

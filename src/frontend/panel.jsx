@@ -9,6 +9,7 @@ import ForgeReconciler, {
 } from '@forge/react';
 import { invoke, view } from '@forge/bridge';
 import { evidenceLine, safeText } from './receipt-detail.js';
+import { ContractImport } from './contract-import.jsx';
 
 const HEALTH = {
   kept: { appearance: 'success', label: 'KEPT' },
@@ -130,6 +131,8 @@ const App = () => {
       ) : (
         <Button onClick={() => setLinking(true)}>Link a commitment</Button>
       )}
+      <Heading>Extract obligations from a contract</Heading>
+      <ContractImport issueKey={issueKey} onChange={load} />
     </Stack>
   );
 };

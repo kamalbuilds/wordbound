@@ -15,6 +15,8 @@ import { hashObject, randomToken, sha256 } from './hash.js';
 import { isVisible, normalizeCommitment, parseImport } from './validate.js';
 import { buildSeed } from './seed.js';
 import { buildGraphObjects } from './graph.js';
+import { MAX_CANDIDATES, MAX_CONTRACT_CHARS, extractCandidates, noticeByDate, toIso } from './contract.js';
+import { validIssueKeys } from './jira.js';
 
 export function createMemoryKv() {
   const map = new Map();
@@ -135,17 +137,109 @@ export function createService({ kv, now = () => new Date(), idGen, jiraExecutor 
       return { commitment: c, drift, proposals, receipts };
     },
 
-    async createCommitment(input, viewer) {
+    // opts.detail / opts.isDemo come from server code only (contract draft
+    // confirmation), never from user input.
+    async createCommitment(input, viewer, opts = {}) {
       const { value, errors } = normalizeCommitment(input, {
         id: input?.id || nextId('c'), now: now(), createdBy: viewer?.accountId || null,
       });
       if (errors) return { ok: false, errors };
       if (await getRaw(value.id)) return { ok: false, errors: [`commitment ${value.id} already exists`] };
+      if (opts.isDemo) value.isDemo = true;
       await kv.set(`commitment:${value.id}`, value);
       await appendReceipt({ action: 'commitment-created', commitmentId: value.id,
         accountId: value.accountId, actor: viewer?.accountId || 'system',
-        detail: value.source.ref ? `source ${value.source.type} ${value.source.ref}` : 'source unverified' });
+        detail: opts.detail || (value.source.ref ? `source ${value.source.type} ${value.source.ref}` : 'source unverified') });
       return { ok: true, commitment: value };
+    },
+
+    /**
+     * Deterministic clause extraction (src/core/contract.js). Stores each
+     * candidate as a DRAFT visible only to its extractor; nothing reaches the
+     * ledger until confirmContractDraft. Draft ids hash (extractor, account,
+     * text, rule, section, quote), so extracting the same text again returns
+     * the same drafts and never re-drafts a clause already confirmed.
+     */
+    async extractContractDrafts({ text, label, accountId, accountName, issueKey = null, sample = false }, viewer) {
+      if (!viewer?.accountId) return { ok: false, errors: ['identity required to extract a contract'] };
+      const body = String(text || '').replace(/^\uFEFF/, '');
+      if (!body.trim()) return { ok: false, errors: ['contract text is empty'] };
+      if (body.length > MAX_CONTRACT_CHARS) {
+        return { ok: false, errors: [`contract text is ${body.length} characters; the limit is ${MAX_CONTRACT_CHARS}`] };
+      }
+      const account = String(accountId || '').trim().slice(0, 80);
+      if (!account) return { ok: false, errors: ['accountId is required: whose contract is this?'] };
+      const key = issueKey ? validIssueKeys([issueKey])[0] : null;
+      if (issueKey && !key) return { ok: false, errors: [`invalid issue key: ${issueKey}`] };
+      const docLabel = String(label || '').trim().slice(0, 80) || 'Pasted contract';
+      const { candidates } = extractCandidates(body, { label: docLabel });
+      const textHash = sha256(body);
+      const drafts = [];
+      let inLedger = 0, created = 0;
+      for (const [order, candidate] of candidates.slice(0, MAX_CANDIDATES).entries()) {
+        const hex = sha256([viewer.accountId, account, textHash, candidate.rule, candidate.sectionRef, candidate.quote].join('|')).slice(0, 16);
+        if (await getRaw(`c_${hex}`)) { inLedger++; continue; }
+        let draft = await kv.get(`draft:draft_${hex}`);
+        if (!draft) {
+          draft = {
+            id: `draft_${hex}`, order, createdBy: viewer.accountId, createdAt: now().toISOString(),
+            issueKey: key, accountId: account, accountName: String(accountName || '').trim().slice(0, 120) || account,
+            isSample: sample === true, source: { label: docLabel, textHash, chars: body.length }, candidate,
+          };
+          await kv.set(`draft:${draft.id}`, draft);
+          created++;
+        }
+        drafts.push(draft);
+      }
+      if (created) {
+        await appendReceipt({ action: 'contract-extracted', commitmentId: null, accountId: account,
+          actor: viewer.accountId, detail: `${created} draft(s) from "${docLabel}" (${body.length} chars, sha256 ${textHash.slice(0, 16)}); nothing is in the ledger until a human confirms` });
+      }
+      return { ok: true, drafts, created, inLedger, found: candidates.length,
+        truncated: candidates.length > MAX_CANDIDATES };
+    },
+
+    async listContractDrafts(viewer, { issueKey = null } = {}) {
+      if (!viewer?.accountId) return [];
+      return (await kv.queryPrefix('draft:')).map((r) => r.value)
+        .filter((d) => d.createdBy === viewer.accountId && (!issueKey || d.issueKey === issueKey))
+        .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.order - b.order);
+    },
+
+    /** The human Confirm: only a stored draft of this viewer becomes a commitment. */
+    async confirmContractDraft({ draftId, dueDate }, viewer) {
+      if (!viewer?.accountId) return { ok: false, errors: ['identity required to confirm a draft'] };
+      const draft = await kv.get(`draft:${draftId}`);
+      if (!draft || draft.createdBy !== viewer.accountId) return { ok: false, errors: ['draft not found'] };
+      const c = draft.candidate;
+      let due = c.dueDate;
+      if (typeof dueDate === 'string' && dueDate.trim()) {
+        due = toIso(dueDate.trim());
+        if (!due) return { ok: false, errors: ['promised date must be a calendar date such as 2027-03-31'] };
+      }
+      const result = await service.createCommitment({
+        id: `c_${draft.id.slice(6)}`, title: c.title, accountId: draft.accountId, accountName: draft.accountName,
+        kind: c.kind, dueDate: due, noticeByDate: noticeByDate(due, c.notice), sla: c.sla,
+        sourceType: 'contract', sourceRef: c.ref, sourceExcerpt: c.quote,
+        linkedWorkKeys: draft.issueKey ? [draft.issueKey] : [],
+      }, viewer, { detail: `source contract ${c.ref}, confirmed from extracted draft ${draft.id}`, isDemo: draft.isSample });
+      if (!result.ok) {
+        if (!result.errors.some((e) => /already exists/.test(e))) return result;
+        await kv.delete(`draft:${draft.id}`);
+        return { ok: false, errors: ['this clause is already in the ledger'] };
+      }
+      await kv.delete(`draft:${draft.id}`);
+      return result;
+    },
+
+    async discardContractDraft({ draftId }, viewer) {
+      if (!viewer?.accountId) return { ok: false, errors: ['identity required to discard a draft'] };
+      const draft = await kv.get(`draft:${draftId}`);
+      if (!draft || draft.createdBy !== viewer.accountId) return { ok: false, errors: ['draft not found'] };
+      await kv.delete(`draft:${draft.id}`);
+      await appendReceipt({ action: 'contract-draft-discarded', commitmentId: null, accountId: draft.accountId,
+        actor: viewer.accountId, detail: `discarded draft from "${draft.source.label}" ${draft.candidate.ref}` });
+      return { ok: true };
     },
 
     async linkCommitment(id, issueKey, viewer) {

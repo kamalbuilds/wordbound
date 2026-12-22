@@ -17,6 +17,7 @@ import ForgeReconciler, {
 } from '@forge/react';
 import { invoke } from '@forge/bridge';
 import { receiptDetail, evidenceLine, safeText, totalsLine, driftMoneyLine } from './receipt-detail.js';
+import { ContractImport } from './contract-import.jsx';
 
 const HEALTH = {
   kept: { appearance: 'success', label: 'KEPT' },
@@ -391,6 +392,8 @@ const App = () => {
           <Col>
           <Heading>Import your contract register</Heading>
           <ImportForm onDone={load} />
+          <Heading>Extract from contract</Heading>
+          <ContractImport onChange={load} />
           <Heading>Demo dataset</Heading>
           <Text>
             Fictional, clearly labelled demo commitments with relative dates, so drift fires
