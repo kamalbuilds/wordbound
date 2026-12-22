@@ -20,7 +20,7 @@ import { adf, jqlForKeys, mapIssue, planExecution, validIssueKeys } from './core
 import { syncObjects } from './core/graph.js';
 import { CONTRACT_FILE, MAX_CONTRACT_CHARS } from './core/contract.js';
 import { SAMPLE_ACCOUNT, SAMPLE_CONTRACT, SAMPLE_LABEL } from './core/sample-contract.js';
-import { GRAPH_OPERATION, GRAPH_QUERY, GRAPH_CYPHER, MAX_COMMITMENTS, MAX_KEYS, issueAri, readGraph, suggestApprover } from './core/approver.js';
+import { GRAPH_OPERATION, GRAPH_QUERY, MAX_COMMITMENTS, MAX_KEYS, issueAri, readGraph, suggestApprover } from './core/approver.js';
 
 // --- KVS adapter -----------------------------------------------------------
 // Verified vs Atlassian KVS query docs 18 Dec 2026: getMany() returns 10
@@ -530,10 +530,12 @@ async function fetchProjectLead(projectKey) {
   } catch { return null; }
 }
 
-async function fetchGraphPeople(cloudId, issue) {
+// The persisted query's key is registered per app (see GRAPH_CYPHER) and set as
+// the app variable WORDBOUND_TWG_QUERY_KEY; without it the graph is not asked.
+async function fetchGraphPeople(cloudId, issue, queryKey) {
   try {
     const response = await api.asUser().requestTeamworkGraph(
-      GRAPH_QUERY, { cypherQuery: GRAPH_CYPHER, params: { itemAri: issueAri(cloudId, issue.id) } }, GRAPH_OPERATION);
+      GRAPH_QUERY, { queryKey, queryParams: { itemAri: issueAri(cloudId, issue.id) } }, GRAPH_OPERATION);
     return readGraph({ status: response.status, body: await response.json().catch(() => null) });
   } catch (error) {
     return readGraph({ error });
@@ -548,7 +550,8 @@ async function approverSuggestions(commitmentIds, viewer, cloudId) {
   const { issues = new Map(), error } = allKeys.length ? await fetchIssueFacts(allKeys) : {};
   const projects = [...new Set([...issues.values()].map((i) => i.projectKey))];
   const leads = new Map(await Promise.all(projects.map(async (p) => [p, await fetchProjectLead(p)])));
-  const graph = new Map(cloudId ? await Promise.all([...issues].map(async ([k, i]) => [k, await fetchGraphPeople(cloudId, i)])) : []);
+  const queryKey = process.env.WORDBOUND_TWG_QUERY_KEY;
+  const graph = new Map(cloudId && queryKey ? await Promise.all([...issues].map(async ([k, i]) => [k, await fetchGraphPeople(cloudId, i, queryKey)])) : []);
   return Object.fromEntries(ids.map((id) => [id, !visible.has(id)
     ? { status: 'UNKNOWN', source: null, approver: null, reason: 'not found or no access', note: null }
     : error && keysOf(id).length ? { status: 'UNKNOWN', source: null, approver: null, reason: error, note: null }

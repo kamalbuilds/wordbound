@@ -4,17 +4,19 @@
 // advice only: it never touches a proposal, its frozen payload or a receipt.
 //
 // Graph read API: api.asUser().requestTeamworkGraph(query, variables) runs a
-// Cypher query through the Teamwork Graph GraphQL field cypherQuery. A scope
-// the admin has not granted is not an error: the rows are silently omitted, so
-// an empty answer falls back to Jira REST and says so. No documented graph
-// field names a project lead, so the lead always comes from Jira REST.
+// persisted Cypher query (registered once for this app, see GRAPH_CYPHER)
+// through the Teamwork Graph GraphQL field customQuery. Apps are refused raw
+// Cypher text at request time. A scope the admin has not granted is not an
+// error: the rows are silently omitted, so an empty answer falls back to Jira
+// REST and says so. No documented graph field names a project lead, so the
+// lead always comes from Jira REST.
 
 export const MAX_COMMITMENTS = 20;
 export const MAX_KEYS = 3; // linked issues read per obligation
 export const COMMENT_WINDOW_DAYS = 30;
 export const GRAPH_OPERATION = 'wordbound_approverPeople';
-export const GRAPH_QUERY = `query wordbound_approverPeople($cypherQuery: String!, $params: CypherRequestParams) {
-  cypherQuery(query: $cypherQuery, params: $params) {
+export const GRAPH_QUERY = `query wordbound_approverPeople($queryKey: String!, $queryParams: CypherRequestParams) {
+  customQuery(queryKey: $queryKey, queryParams: $queryParams, first: 25) {
     edges { node { columns { key value { __typename
       ... on CypherQueryResultListNode { nodes { id data { __typename
         ... on AtlassianUser { accountId name }
@@ -23,6 +25,7 @@ export const GRAPH_QUERY = `query wordbound_approverPeople($cypherQuery: String!
     } } } }
   }
 }`;
+// Registered with paramsSchema [{ name: 'itemAri', type: 'ARI', required: true }].
 export const GRAPH_CYPHER = `MATCH (item:JiraWorkItem {ari: $itemAri})
 OPTIONAL MATCH (item)<-[:atlassian_user_assigned_jira_work_item]-(a:AtlassianUser)
 OPTIONAL MATCH (item)<-[:atlassian_user_created_jira_work_item]-(r:AtlassianUser)
@@ -46,16 +49,17 @@ export function readGraph({ status = 200, body = null, error = null, now = Date.
       ? { denied: error.message || String(error.status) } : { failed: error.message || 'request failed' };
   }
   const errors = body?.errors || [];
+  const edges = body?.data?.customQuery?.edges || [];
   const denied = errors.find((e) => DENIED.test(`${e?.message} ${JSON.stringify(e?.extensions || {})}`));
   if (status === 401 || status === 403 || denied) return { denied: denied?.message || `HTTP ${status}` };
-  if (status >= 400 || (errors.length && !body?.data)) return { failed: errors[0]?.message || `HTTP ${status}` };
+  if (status >= 400 || (errors.length && !edges.length)) return { failed: errors[0]?.message || `HTTP ${status}` };
   const people = [];
   // The comment author is a plain User (id is the identity ARI); AtlassianUser nodes carry accountId.
   const add = (u, role) => {
     const accountId = u?.accountId || /user\/(.+)$/.exec(u?.id || '')?.[1];
     if (accountId) people.push({ accountId, name: u.name || null, role });
   };
-  const cols = Object.fromEntries((body?.data?.cypherQuery?.edges?.[0]?.node?.columns || [])
+  const cols = Object.fromEntries((edges[0]?.node?.columns || [])
     .map((c) => [c.key, (c.value?.nodes || []).map((n) => n.data).filter(Boolean)]));
   const since = now - COMMENT_WINDOW_DAYS * 86400000;
   for (const u of cols.assignees || []) add(u, 'assignee');
@@ -122,7 +126,7 @@ export function suggestApprover({ keys, issues, leads, graph }) {
       .filter((role) => issues.get(k)[role]).map((role) => ({ ...issues.get(k)[role], role, scope: k }))), ...lead];
     note = failed ? `Teamwork Graph unavailable (${failed[1].failed}); used Jira REST.`
       : answers.length ? 'Teamwork Graph returned no people for the linked issues (rows are omitted until an admin grants the read:graph scopes); used Jira REST.'
-        : 'Teamwork Graph was not queried (no site context); used Jira REST.';
+        : 'Teamwork Graph was not queried (no site context or no registered query); used Jira REST.';
   }
   const pick = rankApprover(people);
   return pick

@@ -7,6 +7,7 @@ import { mem, site, twg, twgCalls, index, callAs } from './fake-forge.js';
 import { rankApprover, readGraph } from '../src/core/approver.js';
 import { approverLine } from '../src/frontend/receipt-detail.js';
 
+process.env.WORDBOUND_TWG_QUERY_KEY = 'test-query-key';
 const reply = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 const user = (accountId, displayName) => ({ accountId, displayName });
 const graphUser = (id, name) => ({ accountId: id, name });
@@ -32,7 +33,7 @@ async function commitment(linkedWorkKeys = 'CLSD-1;CLSD-2;CLSD-3', extra = {}) {
 }
 const suggest = async (id, who = 'alice') => (await callAs(who, 'suggestApprovers', { commitmentIds: [id] }))[id];
 const column = (key, ...data) => ({ key, value: { __typename: 'CypherQueryResultListNode', nodes: data.map((d, i) => ({ id: `n${i}`, data: d })) } });
-const cypherBody = (assignees, reporters, comments) => ({ data: { cypherQuery: { edges: [{ node: { columns: [
+const cypherBody = (assignees, reporters, comments) => ({ data: { customQuery: { edges: [{ node: { columns: [
   column('assignees', ...assignees), column('reporters', ...reporters), column('comments', ...comments)] } }] } } });
 const graphAnswer = () => reply(200, cypherBody([graphUser('lead-1', 'Dana Lead')], [graphUser('rep-1', 'Rae Reporter')],
   [{ createdAt: new Date().toISOString(), author: commentAuthor('carol', 'Carol C') }]));
@@ -47,9 +48,10 @@ test('graph hit: graph people win, source is labelled, reason names the evidence
   assert.equal(s.reason, 'project lead of CLSD, assignee of 3 linked issues');
   assert.equal(s.note, null);
   assert.equal(twgCalls.length, 3);
-  assert.deepEqual(twgCalls.map((c) => c.variables.params.itemAri).sort(),
+  assert.deepEqual(twgCalls.map((c) => c.variables.queryParams.itemAri).sort(),
     [1, 2, 3].map((n) => `ari:cloud:jira:site-1:issue/${10000 + n}`));
-  assert.ok(twgCalls.every((c) => /^[a-z0-9]{3,}_[A-Za-z0-9]{4,}$/.test(c.operationName) && /atlassian_user_assigned_jira_work_item/.test(c.variables.cypherQuery)));
+  assert.ok(twgCalls.every((c) => /^[a-z0-9]{3,}_[A-Za-z0-9]{4,}$/.test(c.operationName) && c.variables.queryKey === 'test-query-key'
+    && /customQuery\(queryKey/.test(c.query) && !/cypherQuery\(/.test(c.query)), 'persisted customQuery, never raw Cypher');
 });
 
 test('graph empty: falls back to Jira REST and labels it', async () => {
@@ -64,7 +66,8 @@ test('graph empty: falls back to Jira REST and labels it', async () => {
 });
 
 test('graph answers 5xx or a schema error: Jira REST fallback names the failure', async () => {
-  for (const bad of [() => reply(500, {}), () => reply(200, { errors: [{ message: 'Cannot query field "cypherQuery"' }] })]) {
+  const restricted = { errors: [{ message: 'The cypherQuery field is restricted and not available to this client.' }], data: { customQuery: null } };
+  for (const bad of [() => reply(500, {}), () => reply(200, { errors: [{ message: 'Cannot query field "customQuery"' }] }), () => reply(200, restricted)]) {
     reset({ assignee: DANA });
     twg.respond = bad;
     const s = await suggest(await commitment());
@@ -98,6 +101,19 @@ test('Jira permission error: UNKNOWN', async () => {
   assert.equal(s.status, 'UNKNOWN');
   assert.match(s.reason, /permission denied/);
   assert.equal(twgCalls.length, 0);
+});
+
+test('no registered query: graph skipped, Jira REST used, said so', async () => {
+  reset({ assignee: DANA });
+  const id = await commitment();
+  const key = process.env.WORDBOUND_TWG_QUERY_KEY;
+  delete process.env.WORDBOUND_TWG_QUERY_KEY;
+  try {
+    const s = await suggest(id);
+    assert.equal(s.source, 'jira-rest');
+    assert.match(s.note, /not queried/);
+    assert.equal(twgCalls.length, 0);
+  } finally { process.env.WORDBOUND_TWG_QUERY_KEY = key; }
 });
 
 test('no site context: graph skipped, Jira REST used, said so', async () => {
