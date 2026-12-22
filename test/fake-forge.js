@@ -136,7 +136,7 @@ const route = (s, ...v) => ({ value: s.reduce((a, p, i) => a + p + (i < v.length
 // what the real API returns when no scope has been granted.
 export const twgCalls = [];
 export const twg = { respond: null };
-const emptyGraph = () => json(200, { data: { jiraWorkItem: null, jiraWorkItemComments: { edges: [] } } });
+const emptyGraph = () => json(200, { data: { jira_issuesByIds: [] } });
 async function requestTeamworkGraph(query, variables, operationName) {
   twgCalls.push({ query, variables, operationName });
   return (twg.respond || emptyGraph)(query, variables);

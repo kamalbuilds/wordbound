@@ -3,21 +3,21 @@
 // builds the graph query, reads its answer and ranks people. A suggestion is
 // advice only: it never touches a proposal, its frozen payload or a receipt.
 //
-// Graph read API (Forge docs, Preview): api.asUser().requestTeamworkGraph(query,
-// variables) against the curated/direct fields jiraWorkItem(id: ARI) and
-// jiraWorkItemComments(id: ARI, since). A scope the admin has not granted is
+// Graph read API: api.asUser().requestTeamworkGraph(query, variables) against
+// jira_issuesByIds(ids: [ARI]), verified live against the gateway schema
+// (the work item exposes assignee, reporter and comments). A scope the admin has not granted is
 // not an error: the rows are silently omitted, so an empty answer falls back
 // to Jira REST and says so. No documented graph field names a project lead, so
 // the lead always comes from Jira REST.
 
 export const MAX_COMMITMENTS = 20;
 export const MAX_KEYS = 3; // linked issues read per obligation
-export const COMMENT_WINDOW = 'P30D';
+export const COMMENT_WINDOW_DAYS = 30;
 export const GRAPH_OPERATION = 'WordboundApproverPeople';
-export const GRAPH_QUERY = `query WordboundApproverPeople($id: ID!, $since: String!) {
-  jiraWorkItem(id: $id) { assignee { id name } reporter { id name } }
-  jiraWorkItemComments(id: $id, since: $since, first: 25) {
-    edges { node { ... on JiraWorkItemComment { author { id name } } } }
+export const GRAPH_QUERY = `query WordboundApproverPeople($ids: [ID!]!) {
+  jira_issuesByIds(ids: $ids) {
+    assignee { accountId name } reporter { accountId name }
+    comments(first: 25) { edges { node { created author { accountId name } } } }
   }
 }`;
 
@@ -27,15 +27,12 @@ const DENIED = /forbidden|unauthori[sz]ed|permission|access.denied|not.(permitte
 const WEIGHT = { 'project-lead': 4, assignee: 3, reporter: 1, contributor: 1 };
 const unknown = (reason) => ({ status: 'UNKNOWN', source: null, approver: null, reason, note: null });
 
-// Teamwork Graph user ids are ARIs (ari:cloud:identity::user/<accountId>).
-const accountOf = (id) => /user\/(.+)$/.exec(id)?.[1] || id;
-
 /**
  * One graph answer for one issue -> { people } | { denied } | { failed }.
  * HTTP 401/403, a thrown platform auth error or a GraphQL permission error is
  * denied. Any other failure is failed (the caller falls back to Jira REST).
  */
-export function readGraph({ status = 200, body = null, error = null }) {
+export function readGraph({ status = 200, body = null, error = null, now = Date.now() }) {
   if (error) {
     return error.status === 401 || error.status === 403 || DENIED.test(`${error.name} ${error.message}`)
       ? { denied: error.message || String(error.status) } : { failed: error.message || 'request failed' };
@@ -45,11 +42,12 @@ export function readGraph({ status = 200, body = null, error = null }) {
   if (status === 401 || status === 403 || denied) return { denied: denied?.message || `HTTP ${status}` };
   if (status >= 400 || (errors.length && !body?.data)) return { failed: errors[0]?.message || `HTTP ${status}` };
   const people = [];
-  const add = (u, role) => { if (u?.id) people.push({ accountId: accountOf(u.id), name: u.name || null, role }); };
-  const d = body?.data || {};
-  add(d.jiraWorkItem?.assignee, 'assignee');
-  add(d.jiraWorkItem?.reporter, 'reporter');
-  for (const e of d.jiraWorkItemComments?.edges || []) add(e?.node?.author, 'contributor');
+  const add = (u, role) => { if (u?.accountId) people.push({ accountId: u.accountId, name: u.name || null, role }); };
+  const issue = body?.data?.jira_issuesByIds?.[0];
+  const since = now - COMMENT_WINDOW_DAYS * 86400000;
+  add(issue?.assignee, 'assignee');
+  add(issue?.reporter, 'reporter');
+  for (const e of issue?.comments?.edges || []) if (Date.parse(e?.node?.created) >= since) add(e.node.author, 'contributor');
   return { people };
 }
 
