@@ -10,6 +10,7 @@ import { approverLine } from '../src/frontend/receipt-detail.js';
 const reply = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 const user = (accountId, displayName) => ({ accountId, displayName });
 const graphUser = (id, name) => ({ accountId: id, name });
+const commentAuthor = (id, name) => ({ id: `ari:cloud:identity::user/${id}`, name });
 const DANA = user('lead-1', 'Dana Lead'), RUBY = user('rest-only', 'Ruby Rest'), RAE = user('rep-1', 'Rae Reporter');
 
 function reset({ assignee = RUBY, lead = DANA } = {}) {
@@ -34,7 +35,7 @@ const column = (key, ...data) => ({ key, value: { __typename: 'CypherQueryResult
 const cypherBody = (assignees, reporters, comments) => ({ data: { cypherQuery: { edges: [{ node: { columns: [
   column('assignees', ...assignees), column('reporters', ...reporters), column('comments', ...comments)] } }] } } });
 const graphAnswer = () => reply(200, cypherBody([graphUser('lead-1', 'Dana Lead')], [graphUser('rep-1', 'Rae Reporter')],
-  [{ createdAt: new Date().toISOString(), author: graphUser('carol', 'Carol C') }]));
+  [{ createdAt: new Date().toISOString(), author: commentAuthor('carol', 'Carol C') }]));
 
 test('graph hit: graph people win, source is labelled, reason names the evidence', async () => {
   reset();
@@ -140,8 +141,8 @@ test('ranking: project lead outweighs one reporter, assignee count adds up, ties
 
 test('readGraph: missing scope is empty rows, not an error', () => {
   assert.deepEqual(readGraph({ body: cypherBody([], [], []) }), { people: [] });
-  const old = { createdAt: '2026-01-01T00:00:00Z', author: graphUser('old', 'Old') };
-  const fresh = { createdAt: '2026-02-01T00:00:00Z', author: graphUser('new', 'New') };
+  const old = { createdAt: '2026-01-01T00:00:00Z', author: commentAuthor('old', 'Old') };
+  const fresh = { createdAt: '2026-02-01T00:00:00Z', author: commentAuthor('new', 'New') };
   const body = cypherBody([], [], [old, fresh]);
   assert.deepEqual(readGraph({ body, now: Date.parse('2026-02-10T00:00:00Z') }).people.map((p) => p.accountId), ['new'], 'comments older than 30 days are dropped');
   assert.equal(readGraph({ status: 403 }).denied, 'HTTP 403');

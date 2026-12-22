@@ -18,7 +18,7 @@ export const GRAPH_QUERY = `query WordboundApproverPeople($cypherQuery: String!,
     edges { node { columns { key value { __typename
       ... on CypherQueryResultListNode { nodes { id data { __typename
         ... on AtlassianUser { accountId name }
-        ... on JiraWorkItemComment { createdAt author { accountId name } }
+        ... on JiraWorkItemComment { createdAt author { id name } }
       } } }
     } } } }
   }
@@ -50,7 +50,11 @@ export function readGraph({ status = 200, body = null, error = null, now = Date.
   if (status === 401 || status === 403 || denied) return { denied: denied?.message || `HTTP ${status}` };
   if (status >= 400 || (errors.length && !body?.data)) return { failed: errors[0]?.message || `HTTP ${status}` };
   const people = [];
-  const add = (u, role) => { if (u?.accountId) people.push({ accountId: u.accountId, name: u.name || null, role }); };
+  // The comment author is a plain User (id is the identity ARI); AtlassianUser nodes carry accountId.
+  const add = (u, role) => {
+    const accountId = u?.accountId || /user\/(.+)$/.exec(u?.id || '')?.[1];
+    if (accountId) people.push({ accountId, name: u.name || null, role });
+  };
   const cols = Object.fromEntries((body?.data?.cypherQuery?.edges?.[0]?.node?.columns || [])
     .map((c) => [c.key, (c.value?.nodes || []).map((n) => n.data).filter(Boolean)]));
   const since = now - COMMENT_WINDOW_DAYS * 86400000;
