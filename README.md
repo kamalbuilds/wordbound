@@ -4,6 +4,8 @@
 
 Wordbound is an Atlassian Forge app for Jira and Jira Service Management. It keeps a ledger of what your company signed, watches the linked work for drift with a deterministic engine, and routes every corrective action through human approval. Every decision lands in a hash-chained audit receipt.
 
+Wordbound opens on the clause the delivery work just broke and the money that rides on it: a promised SSO date has slipped past the contract, and the page shows the dollars at risk. Jira only changes through a correction a human approved and a receipt can prove.
+
 Install: https://developer.atlassian.com/console/install/6ab85cf3-7ade-47d4-ab18-80817e927868?signature=AYABePXaytCj8iotXnQcLAGsXx0AAAADAAdhd3Mta21zAEthcm46YXdzOmttczp1cy13ZXN0LTI6NzA5NTg3ODM1MjQzOmtleS83MDVlZDY3MC1mNTdjLTQxYjUtOWY5Yi1lM2YyZGNjMTQ2ZTcAuAECAQB4CxqLTo9l4lqXuFjNim1xJM%2Bp%2F3TVP9xHS2BrU5DRRucBbQzG9DF%2F3Ya3AX7mdMYLAQAAAH4wfAYJKoZIhvcNAQcGoG8wbQIBADBoBgkqhkiG9w0BBwEwHgYJYIZIAWUDBAEuMBEEDNidTCPqmDly%2FKf8QQIBEIA7A8HYzGWNo91AIL%2B6yNKQDmEn39e%2FM2L0OBOLfvjBq3eAK0RErNtusGMy%2BtkGfcOEavQ8yK2M8zw%2BU%2FcAB2F3cy1rbXMAS2Fybjphd3M6a21zOmV1LXdlc3QtMTo3MDk1ODc4MzUyNDM6a2V5LzQ2MzBjZTZiLTAwYzMtNGRlMi04NzdiLTYyN2UyMDYwZTVjYwC4AQICAHi9bVMAkme4qVQX1fQHo6ePw3H40A7cGfz7yrmSfBWMXgGHaswS6aFuT9yX9AL%2BbFxjAAAAfjB8BgkqhkiG9w0BBwagbzBtAgEAMGgGCSqGSIb3DQEHATAeBglghkgBZQMEAS4wEQQMJAJ%2FBH9UhwCGPf6bAgEQgDue9VNCLKZz0pMVSaGyMy4LCyejgbcY8tufPNSrm%2B0lAN6yIYImWrKMLePvJ60g1ykAiuywHwoFx4ZYFgAHYXdzLWttcwBLYXJuOmF3czprbXM6dXMtZWFzdC0xOjcwOTU4NzgzNTI0MzprZXkvNmMxMjBiYTAtNGNkNS00OTg1LWI4MmUtNDBhMDQ5NTJjYzU3ALgBAgIAeDYASx0XCjkny4iLV6vz%2BKtEGSGT6kdt0QRpkn6D%2FlVEAaCjmsJo3lc7rjMQXiwwTL4AAAB%2BMHwGCSqGSIb3DQEHBqBvMG0CAQAwaAYJKoZIhvcNAQcBMB4GCWCGSAFlAwQBLjARBAyN5vgskpvQtGs8SrQCARCAO6GtNKRUo5MMuNGcSc720pbh0%2Bj1ANeb7w2e8XOIZ74vzscOI%2BXH%2F2xwYtCqblvLPmbCp96Mw9vc8E8UAgAAAAAMAAAQAAAAAAAAAAAAAAAAAJDb4gMC%2BE%2BYxzsl7joPNBv%2F%2F%2F%2F%2FAAAAAQAAAAAAAAAAAAAAAQAAADLDFC2H49wCix4G4Qzuyf1KUY%2BprmKy6uQhcAun2CpBsRwaaHDnidrGF6Hv09ESQ6K%2FFQaxHuPOZjWCk%2FqGE9XEGtY%3D&product=jira | App ID: ari:cloud:ecosystem::app/6ab85cf3-7ade-47d4-ab18-80817e927868 | Demo video: [YOUTUBE_URL]
 
 ## The problem
@@ -16,7 +18,7 @@ Most tools track what someone said in a meeting or a reply. Wordbound starts fro
 
 **Obligations Ledger.** Each commitment records the account, the promised term, the owner, the linked Jira or JSM work, and its signed source (contract, SOW or SLA, plus the clause reference). Health is derived per commitment: an active commitment reads kept, at risk, breached or unknown, and a closed one shows its status (fulfilled, superseded, waived, expired or voided). There is no aggregate score on purpose, because averaging a breached SLA with nine healthy ones hides the one that matters.
 
-**Deterministic drift detection.** An hourly scheduled scan, plus a check whenever the app loads, runs eight rules:
+**Deterministic drift detection.** An hourly scheduled scan, a check whenever the app loads, and a trigger on every Jira issue edit run eight rules:
 
 | Rule | Fires when |
 |---|---|
@@ -29,7 +31,15 @@ Most tools track what someone said in a meeting or a reply. Wordbound starts fro
 | `STATUS_CONTRADICTION` | linked work was cancelled while the promise is still active |
 | `UNVERIFIED_SOURCE` | the commitment has no clause reference for its signed source |
 
-Each finding cites the commitment's clause reference next to the fact that triggered it: a date, the owner, or the observed Jira or JSM fact, depending on the rule. No language model decides drift. When work facts can't be fetched, health reads UNKNOWN instead of a guess.
+Each finding cites the commitment's clause reference next to the fact that triggered it: a date, the owner, or the observed Jira or JSM fact, depending on the rule.
+
+**Real-time drift.** Editing a linked Jira issue re-evaluates its commitments at once. When the edit makes a promise late, Wordbound posts one comment on the issue that cites the clause. The comment is deduped, so the same finding never posts twice.
+
+**Value at risk.** Each finding carries the contract value it puts at risk, and the page header totals it. On the demo dataset the total is USD 1,712,500. Code does the sums.
+
+**Suggested approver.** Each finding suggests who should approve the correction, read from the Teamwork Graph, with a labelled Jira REST fallback when the graph returns nothing.
+
+No language model decides drift. When work facts can't be fetched, health reads UNKNOWN instead of a guess.
 
 **Proposals a human approves.** Every card in the At-Risk Queue can generate a corrective proposal. A proposal freezes its payload and hash at creation. Nothing in Jira changes until a person approves it in the Approval Inbox, and the proposer can never approve its own proposal. Approval runs exactly the frozen payload, either creating a Jira issue or commenting on the linked work. When a commitment has no linked work, the approved correction is recorded in Wordbound.
 
@@ -66,17 +76,19 @@ Approval works on any site. When the seeded target project can't take writes, Wo
 
 ## Bonus surfaces
 
-**Rovo agent and skill.** The Wordbound Rovo agent and its skill list drift, explain a commitment with citations, and propose a corrective action. The agent explains and proposes. Verdicts stay with the engine, and approval stays with a person.
+Each surface below was seen working live on a real Jira Cloud site.
 
-**MCP and Rovo actions.** Three tools (`list-drift`, `get-commitment`, `propose-correction`) are exposed as Rovo actions and through the app's MCP server. An external MCP client can review drift and file proposals. Execution goes through the Approval Inbox.
+**Rovo agent.** The "Wordbound Obligations" agent answers "Which commitments are drifting?" with the drifting commitments and their clause citations. It is selectable as an agent on Jira work items. It explains and proposes. Verdicts stay with the engine, and approval stays with a person.
 
-**Teamwork Graph connector.** Obligations are ingested as Teamwork Graph documents so Rovo Search and Chat find them next to the work that delivers them. Ingest carries metadata only: title, account, kind, clause reference, promised term, status and linked work. Clause excerpts and source links stay in Forge storage, and a test fails if either one reaches the ingest payload. Restricted commitments are excluded from ingest.
+**MCP server.** Three tools (`list-drift`, `get-commitment`, `propose-correction`) are served by the app's MCP server and reached through Atlassian OAuth from a real MCP client. `list-drift` returned 8 drift events. Proposals filed over MCP execute only through the Approval Inbox.
+
+**Teamwork Graph connector.** Commitments sync into the Teamwork Graph as graph objects, 9 accepted live, with a Sync button on the page for manual runs. Ingest carries metadata only: title, account, kind, clause reference, promised term, status and linked work. Clause excerpts and source links stay in Forge storage, and a test fails if either one reaches the ingest payload. Restricted commitments are excluded from ingest. The graph is also read: it supplies the suggested approver on each finding.
 
 **Marketplace.** Wordbound is packaged as a separate free Marketplace build, the second app "Wordbound for Jira", registered and deployed to production.
 
 ## Live evidence
 
-On a live Jira Cloud site, loading the labelled demo dataset produced 9 commitments and 8 drift findings. Approving the generated proposal created Jira task CLSD-6 with receipt #3. Verify hash chain reported "Chain verified: 3 receipts".
+On a live Jira Cloud site, loading the labelled demo dataset produced 9 commitments and 8 drift findings. Approving the generated proposal created Jira task CLSD-7, and Verify hash chain reported "Chain verified: 11 receipts". The demo contract import yields 12 drafts, and the demo page totals USD 1,712,500 of value at risk.
 
 ## Tech
 
@@ -87,10 +99,11 @@ Built entirely on Forge.
 | Global page and issue panel | UI Kit (`@forge/react`) |
 | Storage | Forge KVS |
 | Hourly scan | `scheduledTrigger` |
+| Real-time drift | Jira issue-updated `trigger` |
 | Work facts and approved writes | Jira REST API |
 | Agent, skill, actions | `rovo:agent`, `rovo:skill`, `action` |
 | External tools | `rovo:mcp` |
-| Graph ingest | Teamwork Graph connector |
+| Graph objects | Teamwork Graph connector |
 
 - `src/drift/engine.js`: the drift engine, pure JavaScript with no Forge or model dependency.
 - `src/core/`: approval service, validation and import, contract clause extractor, seed data, graph metadata guard, Jira mapping, hash chain.
@@ -104,4 +117,4 @@ npm install
 npm test
 ```
 
-159 tests on Node's built-in test runner cover every drift rule, contract clause extraction and draft confirmation, the approval state machine, receipt-chain tamper detection, group visibility, import validation, the connector metadata guard, Jira mapping, licensing, and approvals on a fresh site with no `DEMO` project. Jira, JSM, Rovo and the Teamwork Graph are replaced in tests by an in-process fake (`test/fake-forge.js`) that returns realistic failures such as 404 on missing issues and projects with only sub-task issue types.
+194 tests on Node's built-in test runner cover every drift rule, contract clause extraction and draft confirmation, the approval state machine, receipt-chain tamper detection, group visibility, import validation, the connector metadata guard, Jira mapping, licensing, and approvals on a fresh site with no `DEMO` project. Jira, JSM, Rovo and the Teamwork Graph are replaced in tests by an in-process fake (`test/fake-forge.js`) that returns realistic failures such as 404 on missing issues and projects with only sub-task issue types.
